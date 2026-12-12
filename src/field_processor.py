@@ -44,6 +44,7 @@ from .image_provider import ImageProvider, image_provider
 from .job_context import current_job
 from .logger import logger
 from .markdown import convert_markdown_to_html, convert_text_to_html
+from .media_inputs import MediaInputs, MediaSource, references
 from .media_utils import build_media_filename, convert_image_data
 from .models import (
     DEFAULT_EXTRAS,
@@ -67,7 +68,7 @@ from .models import (
 )
 from .nodes import FieldNode
 from .note_processor import PendingMedia, ResolvedField
-from .prompts import get_extras, interpolate_prompt_with_values
+from .prompts import get_extras, get_prompt_fields, interpolate_prompt_with_values
 from .settings import resolve_field_settings
 from .tool_registry import ToolRegistry
 from .tts_provider import TTSProvider, prepare_speech_text, tts_provider
@@ -132,6 +133,7 @@ class FieldProcessor:
         deck_name: str | None,
         field_order: Sequence[str],
         values: Mapping[str, str],
+        media_source: MediaSource | None = None,
         show_error_box: bool = False,
         usage_scope_id: str | None = None,
     ) -> ResolvedField:
@@ -212,6 +214,7 @@ class FieldProcessor:
                 field_lower=node.field,
                 should_convert_to_html=should_convert,
                 use_tools=use_tools,
+                media_source=media_source,
                 show_error_box=show_error_box,
                 prompt_usage_context=prompt_usage_context,
                 usage_scope_id=usage_scope_id,
@@ -286,6 +289,8 @@ class FieldProcessor:
         should_convert_to_html: bool,
         reasoning_effort: OpenAIReasoningEffort | None = None,
         use_tools: bool = False,
+        media_source: MediaSource | None = None,
+        media_summary: list[str] | None = None,
         show_error_box: bool = True,
         prompt_usage_context: PromptUsageContext | None = None,
         usage_scope_id: str | None = None,
@@ -298,9 +303,35 @@ class FieldProcessor:
         if not interpolated_prompt or not self._check_api_key(provider, show_error_box):
             return None
 
+        enabled = (
+            normalize_built_in_tools_config(config.built_in_tools)
+            if use_tools
+            else None
+        )
+        media = None
+        direct = any(
+            references(values.get(name, "")) for name in get_prompt_fields(prompt)
+        )
+        on_demand = enabled and (
+            enabled.get("anki_list_media") or enabled.get("anki_read_media")
+        )
+        if direct or on_demand:
+            if media_source is None:
+                raise ValueError("A note is required to access media.")
+            catalog = []
+            if provider == "chatgpt":
+                catalog = (
+                    self.chat_provider.get_cached_chatgpt_models()
+                    or await self.chat_provider.fetch_chatgpt_models()
+                )
+            media = MediaInputs(
+                media_source, values, provider, model, catalog, field_lower
+            )
+            if direct:
+                await media.prepare(prompt)
         tools: list[TextToolDefinition] | None = None
         tool_executor = None
-        if use_tools:
+        if enabled:
             registry = ToolRegistry(
                 context=BuiltInToolContext(
                     note_id=note_id,
@@ -309,8 +340,9 @@ class FieldProcessor:
                     note_type=note_type,
                     note_type_fields=tuple(field_order),
                     field_name=field_lower,
+                    media=media,
                 ),
-                built_in_tools=normalize_built_in_tools_config(config.built_in_tools),
+                built_in_tools=enabled,
                 mcp_servers=config.mcp_servers or [],
             )
             tools, warnings = await registry.build_tool_registry()
@@ -335,6 +367,7 @@ class FieldProcessor:
                 note_id=note_id,
                 tools=tools,
                 tool_executor=tool_executor,
+                media=media,
                 prompt_usage_key=prompt_usage_context.prompt_key
                 if prompt_usage_context
                 else None,
@@ -349,6 +382,8 @@ class FieldProcessor:
                 return None
             raise
 
+        if media is not None and media_summary is not None:
+            media_summary.extend(media.summary)
         response_text = provider_result.text
         if response_text and should_convert_to_html:
             response_text = convert_markdown_to_html(response_text)
@@ -359,6 +394,7 @@ class FieldProcessor:
             reasoning_effort=reasoning_effort,
             use_tools=use_tools,
             prompt_chars=prompt_chars,
+            media_tokens=media.tokens if media else 0,
             raw_usage=provider_result.usage,
             response_chars=len(response_text),
             scope_id=usage_scope_id,

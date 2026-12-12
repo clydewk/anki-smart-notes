@@ -65,6 +65,15 @@ class ChatGPTModel:
     label: str
     reasoning_efforts: tuple[str, ...]
     default_reasoning_effort: str | None
+    input_modalities: tuple[str, ...] = ()
+
+
+def normalize_chatgpt_reasoning_effort(effort: str | None) -> str | None:
+    # Persistent mode requires a clock tool and a deadline with effort omitted.
+    if effort == "persistent":
+        return None
+    # The plan catalog uses ultra for the Responses API's max effort.
+    return "max" if effort == "ultra" else effort
 
 
 @dataclass(frozen=True)
@@ -75,9 +84,18 @@ class OpenAIChatModelSpec:
     temperature_without_reasoning: bool = True
     chat_tools: bool = True
     chat_tools_without_reasoning_only: bool = False
+    audio_input: bool = False
 
 
 OPENAI_CHAT_MODEL_CATALOG: tuple[OpenAIChatModelSpec, ...] = (
+    OpenAIChatModelSpec(
+        "gpt-6.3-astra",
+        "GPT-6.3 Astra",
+        OPENAI_REASONING_EFFORTS_WITHOUT_NONE,
+        temperature_without_reasoning=False,
+        chat_tools=False,
+        audio_input=True,
+    ),
     OpenAIChatModelSpec(
         "gpt-6.2-astra",
         "GPT-6.2 Astra",
@@ -929,17 +947,23 @@ class McpServerConfig(TypedDict):
     header_env_vars: list[McpKeyValuePair]
 
 
-BuiltInToolId = Literal["anki_search_notes", "anki_get_deck_overview"]
+BuiltInToolId = Literal[
+    "anki_search_notes", "anki_get_deck_overview", "anki_list_media", "anki_read_media"
+]
 
 
 class BuiltInToolsConfig(TypedDict):
     anki_search_notes: bool
     anki_get_deck_overview: bool
+    anki_list_media: NotRequired[bool]
+    anki_read_media: NotRequired[bool]
 
 
 DEFAULT_BUILT_IN_TOOLS: BuiltInToolsConfig = {
     "anki_search_notes": True,
     "anki_get_deck_overview": True,
+    "anki_list_media": False,
+    "anki_read_media": False,
 }
 
 

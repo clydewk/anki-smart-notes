@@ -35,6 +35,8 @@
   "generate_at_review": true,
   "mcp_servers": [],
   "built_in_tools": {
+    "anki_list_media": false,
+    "anki_read_media": false,
     "anki_search_notes": true,
     "anki_get_deck_overview": true
   },

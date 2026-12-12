@@ -80,6 +80,8 @@ import aqt
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
 from PyQt6.QtGui import QImage
 from src.media_utils import convert_image_data, image_preview_data
+from src.media_encoding import encode_media
+from base64 import b64decode
 
 image = QImage(128, 128, QImage.Format.Format_RGB32)
 image.fill(0xff55bb88)
@@ -92,6 +94,10 @@ png = data.data()
 async def verify():
     encoded = await convert_image_data(png, "avif", 85)
     assert b"avif" in encoded[:64]
+    attachment = await encode_media("image",encoded,1024*1024)
+    assert attachment.url.startswith("data:image/png;base64,")
+    image = QImage.fromData(b64decode(attachment.url.split(",")[1]))
+    assert (image.width(),image.height()) == (128,128)
     preview = await image_preview_data(encoded)
     decoded = QImage.fromData(preview)
     assert (decoded.width(), decoded.height()) == (128, 128)

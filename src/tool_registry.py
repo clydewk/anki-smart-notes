@@ -26,6 +26,7 @@ from .chat_provider import TextToolDefinition
 from .mcp_manager import McpManager
 
 if TYPE_CHECKING:
+    from .media_encoding import Attachment
     from .models import BuiltInToolsConfig, McpServerConfig
 
 
@@ -57,7 +58,9 @@ class ToolRegistry:
         )
         return tools, warnings
 
-    async def execute_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> str:
+    async def execute_tool_call(
+        self, tool_name: str, arguments: dict[str, Any]
+    ) -> str | Attachment:
         if self._built_in_provider.handles(tool_name):
             return await self._built_in_provider.execute_tool_call(tool_name, arguments)
         return await self._mcp_manager.execute_tool_call(tool_name, arguments)

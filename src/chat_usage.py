@@ -49,6 +49,7 @@ DEFAULT_REASONING_TOOLS_OUTPUT_FLOOR = 12288
 class StoredUsageStats(TypedDict):
     run_count: int
     total_input_tokens: int
+    estimated_media_tokens: int
     total_output_tokens: int
     total_tokens: int
     total_prompt_chars: int
@@ -389,6 +390,9 @@ class ChatUsageTracker:
                     aggregate = self.new_usage_stats()
                 aggregate["run_count"] += prompt_stats["run_count"]
                 aggregate["total_input_tokens"] += prompt_stats["total_input_tokens"]
+                aggregate["estimated_media_tokens"] += prompt_stats[
+                    "estimated_media_tokens"
+                ]
                 aggregate["total_output_tokens"] += prompt_stats["total_output_tokens"]
                 aggregate["total_tokens"] += prompt_stats["total_tokens"]
                 aggregate["total_prompt_chars"] += prompt_stats["total_prompt_chars"]
@@ -453,6 +457,7 @@ class ChatUsageTracker:
         prompt_key: str | None = None,
         prompt_signature: str | None = None,
         mode: Literal["planning", "strict"] = "strict",
+        media_tokens: int = 0,
     ) -> NormalizedChatUsage:
         with self._lock:
             self.ensure_loaded_locked()
@@ -467,6 +472,7 @@ class ChatUsageTracker:
                 prompt_key=prompt_key,
                 prompt_signature=prompt_signature,
                 mode=mode,
+                media_tokens=media_tokens,
             )
             if changed:
                 self.save_locked()
@@ -485,6 +491,7 @@ class ChatUsageTracker:
         transport_window: int,
         budget_enabled: bool,
         budget_limit: int,
+        media_tokens: int = 0,
         prompt_key: str | None = None,
         prompt_signature: str | None = None,
     ) -> OpenAITurnPermit | None:
@@ -507,6 +514,7 @@ class ChatUsageTracker:
                         prompt_key=prompt_key,
                         prompt_signature=prompt_signature,
                         mode="strict",
+                        media_tokens=media_tokens,
                     )
 
                     active_for_transport = self.count_active_turns_for_transport_locked(
@@ -627,6 +635,7 @@ class ChatUsageTracker:
         prompt_key: str | None = None,
         prompt_signature: str | None = None,
         record_openai_daily_usage: bool = True,
+        media_tokens: int = 0,
     ) -> NormalizedChatUsage | None:
         normalized_usage = normalize_chat_usage(raw_usage)
 
@@ -654,6 +663,7 @@ class ChatUsageTracker:
             self.add_usage_to_stats(
                 stats=runtime_stats,
                 usage=normalized_usage,
+                media_tokens=media_tokens,
                 prompt_chars=prompt_chars,
                 response_chars=response_chars,
             )
@@ -671,6 +681,7 @@ class ChatUsageTracker:
                 self.add_usage_to_stats(
                     stats=prompt_stats,
                     usage=normalized_usage,
+                    media_tokens=media_tokens,
                     prompt_chars=prompt_chars,
                     response_chars=response_chars,
                 )
@@ -703,6 +714,7 @@ class ChatUsageTracker:
         return {
             "run_count": 0,
             "total_input_tokens": 0,
+            "estimated_media_tokens": 0,
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_prompt_chars": 0,
@@ -732,11 +744,13 @@ class ChatUsageTracker:
         *,
         stats: StoredUsageStats,
         usage: NormalizedChatUsage,
+        media_tokens: int,
         prompt_chars: int,
         response_chars: int | None = None,
     ) -> None:
         stats["run_count"] += 1
         stats["total_input_tokens"] += usage.input_tokens
+        stats["estimated_media_tokens"] += min(usage.input_tokens, media_tokens)
         stats["total_output_tokens"] += usage.output_tokens
         stats["total_tokens"] += usage.total_tokens
         stats["total_prompt_chars"] += max(prompt_chars, 0)
@@ -761,6 +775,7 @@ class ChatUsageTracker:
         prompt_key: str | None = None,
         prompt_signature: str | None = None,
         mode: Literal["planning", "strict"] = "strict",
+        media_tokens: int = 0,
     ) -> NormalizedChatUsage:
         estimated_input = max(
             1,
@@ -799,8 +814,8 @@ class ChatUsageTracker:
             if planning_input_stats is not None:
                 ratio = (
                     planning_input_stats["total_input_tokens"]
-                    / planning_input_stats["total_prompt_chars"]
-                )
+                    - planning_input_stats["estimated_media_tokens"]
+                ) / planning_input_stats["total_prompt_chars"]
                 estimated_input = max(
                     estimated_input,
                     math.ceil(max(prompt_chars, 1) * ratio),
@@ -831,7 +846,9 @@ class ChatUsageTracker:
                     or stats["total_prompt_chars"] <= 0
                 ):
                     continue
-                ratio = stats["total_input_tokens"] / stats["total_prompt_chars"]
+                ratio = (
+                    stats["total_input_tokens"] - stats["estimated_media_tokens"]
+                ) / stats["total_prompt_chars"]
                 estimated_input = max(
                     estimated_input,
                     math.ceil(max(prompt_chars, 1) * ratio),
@@ -848,6 +865,7 @@ class ChatUsageTracker:
                     stats["max_output_tokens"],
                 )
 
+        estimated_input += media_tokens
         return NormalizedChatUsage(
             input_tokens=estimated_input,
             output_tokens=estimated_output,
@@ -1029,6 +1047,7 @@ class ChatUsageTracker:
         for key in (
             "run_count",
             "total_input_tokens",
+            "estimated_media_tokens",
             "total_output_tokens",
             "total_tokens",
             "total_prompt_chars",

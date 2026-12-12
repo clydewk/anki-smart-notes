@@ -45,6 +45,12 @@ def register_secrets(values: Iterable[str]) -> None:
 
 
 def redact_text(value: str) -> str:
+    value = re.sub(
+        r"data:(?:audio|image)/[\w.+-]+;base64,[A-Za-z0-9+/=]+",
+        "[MEDIA]",
+        value,
+        flags=re.IGNORECASE,
+    )
     for secret in sorted(known_secrets, key=len, reverse=True):
         value = value.replace(secret, "[REDACTED]")
     value = re.sub(r"(https?://)[^\s/@]+@", r"\1[REDACTED]@", value)

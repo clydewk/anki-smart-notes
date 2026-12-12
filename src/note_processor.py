@@ -25,6 +25,7 @@ import threading
 import time
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from anki.errors import NotFoundError
@@ -44,6 +45,7 @@ from .config import Config, bump_usage_counter, key_or_config_val
 from .dag import GenerationMode, generate_fields_dag
 from .job_context import JobCancelledError
 from .logger import RedactingFormatter, logger, redact_text
+from .media_inputs import MediaSource, estimate_media_tokens
 from .models import (
     DEFAULT_EXTRAS,
     ChatModels,
@@ -100,6 +102,10 @@ class NoteSnapshot:
     field_order: tuple[str, ...]
     fields: dict[str, str]
     note_type_id: int | None = None
+    media_dir: Path | None = None
+
+    def media_source(self) -> MediaSource:
+        return MediaSource(self.media_dir, self.lower_values())
 
     def lower_values(self) -> dict[str, str]:
         return {field.lower(): value for field, value in self.fields.items()}
@@ -209,7 +215,10 @@ def snapshot_note(
 ) -> NoteSnapshot:
     note_type = get_note_type(note)
     fields = {field: str(value or "") for field, value in note.items()}
+    collection = getattr(note, "col", None)
+    directory = collection.media.dir() if collection is not None else None
     return NoteSnapshot(
+        media_dir=Path(directory) if isinstance(directory, str) and directory else None,
         note_id=note.id,
         deck_id=deck_id,
         deck_name=deck_name,
@@ -462,6 +471,7 @@ class NoteProcessor:
                         node=node,
                         prompt=node.input,
                         interpolated_prompt=simulated_prompt,
+                        values=simulated_values,
                     )
                     if estimated_request is not None:
                         estimated_requests.append(estimated_request)
@@ -492,6 +502,7 @@ class NoteProcessor:
         node: FieldNode,
         prompt: str,
         interpolated_prompt: str,
+        values: dict[str, str],
     ) -> EstimatedOpenAIRequest | None:
         if node.field_type != "chat":
             return None
@@ -537,6 +548,7 @@ class NoteProcessor:
             prompt_key=prompt_key,
             prompt_signature=prompt_signature,
             mode="planning",
+            media_tokens=estimate_media_tokens(prompt, values),
         )
         return EstimatedOpenAIRequest(
             transport_key=text_transport_key("openai", str(chat_model)),
@@ -966,6 +978,7 @@ class NoteProcessor:
         }
         updates: dict[str, str] = {}
         media: list[PendingMedia] = []
+        source = snapshot.media_source()
         field_failures: list[FieldFailureDetail] = []
 
         sorter = TopologicalSorter(
@@ -1001,6 +1014,7 @@ class NoteProcessor:
                     node,
                     snapshot,
                     values,
+                    media_source=source,
                     show_error_message_box=node.is_target,
                     usage_scope_id=usage_scope_id,
                 )
@@ -1051,9 +1065,16 @@ class NoteProcessor:
                     updates[node.field_upper] = response.value
                     if response.media:
                         media.append(response.media)
+                        source.pending[node.field] = (
+                            response.media.filename,
+                            response.media.data,
+                        )
 
                 sorter.done(field)
 
+        for name in source.accessed:
+            canonical = canonical_fields[name]
+            original_values[canonical] = snapshot.fields[canonical]
         return ProcessedNote(
             note_id=snapshot.note_id,
             original_values=original_values,
@@ -1110,6 +1131,7 @@ class NoteProcessor:
         node: FieldNode,
         snapshot: NoteSnapshot,
         values: dict[str, str],
+        media_source: MediaSource,
         show_error_message_box: bool,
         usage_scope_id: str | None = None,
     ) -> ResolvedField:
@@ -1138,6 +1160,7 @@ class NoteProcessor:
                 deck_name=snapshot.deck_name,
                 field_order=snapshot.field_order,
                 values=values,
+                media_source=media_source,
                 show_error_box=show_error_message_box,
                 usage_scope_id=usage_scope_id,
             )

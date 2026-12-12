@@ -30,7 +30,7 @@ import httpx
 
 from .chatgpt_auth import account_epoch, chatgpt_auth
 from .logger import redact_text
-from .models import ChatGPTModel
+from .models import ChatGPTModel, normalize_chatgpt_reasoning_effort
 from .provider_runtime import ResponseFormatError, provider_runtime, request_accounting
 
 if TYPE_CHECKING:
@@ -199,11 +199,14 @@ def parse_models(payload: dict[str, Any]) -> list[ChatGPTModel]:
         model, label = entry.get("slug"), entry.get("display_name")
         levels = entry.get("supported_reasoning_levels", [])
         default = entry.get("default_reasoning_level")
+        modalities = entry.get("input_modalities", [])
         if (
             not isinstance(model, str)
             or not model
             or not isinstance(label, str)
             or not isinstance(levels, list)
+            or not isinstance(modalities, list)
+            or not all(isinstance(kind, str) for kind in modalities)
             or (default is not None and not isinstance(default, str))
         ):
             raise ResponseFormatError("ChatGPT returned an invalid model catalog.")
@@ -211,9 +214,15 @@ def parse_models(payload: dict[str, Any]) -> list[ChatGPTModel]:
         for level in levels:
             if not isinstance(level, dict) or not isinstance(level.get("effort"), str):
                 raise ResponseFormatError("ChatGPT returned invalid reasoning options.")
-            efforts.append(level["effort"])
+            effort = normalize_chatgpt_reasoning_effort(level["effort"])
+            if effort is not None:
+                efforts.append(effort)
         models[model] = ChatGPTModel(
-            model, label, tuple(dict.fromkeys(efforts)), default
+            model,
+            label,
+            tuple(dict.fromkeys(efforts)),
+            normalize_chatgpt_reasoning_effort(default),
+            tuple(modalities),
         )
     return list(models.values())
 

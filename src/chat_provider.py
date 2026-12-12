@@ -27,7 +27,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .chat_usage import OpenAITurnPermit, chat_usage_tracker
 from .chatgpt_auth import chatgpt_auth
@@ -35,6 +35,7 @@ from .chatgpt_transport import chatgpt_transport
 from .config import config
 from .constants import DEFAULT_TEMPERATURE
 from .logger import logger, redact_text
+from .media_encoding import Attachment
 from .models import (
     GOOGLE_THINKING_LEVELS,
     ChatGPTModel,
@@ -42,6 +43,7 @@ from .models import (
     CustomProvider,
     OpenAIReasoningEffort,
     filter_openai_text_models,
+    normalize_chatgpt_reasoning_effort,
     openai_reasoning_efforts_for_model,
     openai_supports_chat_tools,
     openai_supports_temperature,
@@ -61,6 +63,9 @@ from .provider_runtime import (
     request_accounting,
 )
 
+if TYPE_CHECKING:
+    from .media_inputs import MediaInputs
+
 OPENAI_BASE_URL = "https://api.openai.com"
 ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
@@ -78,7 +83,18 @@ ConversationRole = Literal["user", "assistant", "tool"]
 MAX_TOOL_TURNS = 6
 
 
-ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[str]]
+ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[str | Attachment]]
+
+
+def response_tool_output(call_id: str, result: str | Attachment) -> dict[str, Any]:
+    output: str | list[dict[str, str]]
+    if isinstance(result, str):
+        output = result
+    elif result.kind == "image":
+        output = [result.content()]
+    else:
+        output = "Audio is attached in the following user message."
+    return {"type": "function_call_output", "call_id": call_id, "output": output}
 
 
 @dataclass(frozen=True)
@@ -95,6 +111,14 @@ class TextGenerationRequest:
     usage_scope_id: str | None = None
     output_token_limit: int | None = None
     response_character_limit: int | None = None
+    media: MediaInputs | None = None
+
+    def user_message(self, text: str) -> dict[str, Any]:
+        content = self.media.content if self.media else []
+        return {
+            "role": "user",
+            "content": content or [{"type": "input_text", "text": text}],
+        }
 
     @property
     def max_output_tokens(self) -> int:
@@ -278,8 +302,17 @@ def payload_length_metrics(payload: str | list[dict[str, Any]]) -> tuple[int, in
         encoded = payload.encode("utf-8")
         return len(payload), len(encoded)
 
+    # Count tool text separately from media. Attachments are estimated at encoding time.
     serialized = json.dumps(
-        payload,
+        [
+            {
+                key: [part for part in value if part.get("type") == "input_text"]
+                if key in {"output", "content"} and isinstance(value, list)
+                else value
+                for key, value in item.items()
+            }
+            for item in payload
+        ],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -412,7 +445,12 @@ def custom_provider_api_unsupported_message(
 
 def prompt_cache_key_for_request(model: str, prompt: str) -> str:
     prompt_hash = hashlib.sha1(prompt.encode("utf-8")).hexdigest()
-    return f"smart-notes:{model}:{prompt_hash}"
+    key = f"smart-notes:{model}:{prompt_hash}"
+    if len(key) <= 64:
+        return key
+    # Hash the model too when its name would exceed the API's key limit.
+    request_hash = hashlib.sha1(f"{model}\0{prompt}".encode()).hexdigest()
+    return f"smart-notes:{request_hash}"
 
 
 def choose_reasoning_effort(
@@ -599,6 +637,7 @@ class ChatProvider:
         usage_scope_id: str | None = None,
         output_token_limit: int | None = None,
         response_character_limit: int | None = None,
+        media: MediaInputs | None = None,
     ) -> TextGenerationResult:
         del note_id, retry_count
         request = TextGenerationRequest(
@@ -620,6 +659,7 @@ class ChatProvider:
             usage_scope_id=usage_scope_id,
             output_token_limit=output_token_limit,
             response_character_limit=response_character_limit,
+            media=media,
         )
         return await self.generate_text(request, tool_executor=tool_executor)
 
@@ -701,6 +741,7 @@ class ChatProvider:
                         reasoning_effort=request.reasoning_effort,
                         use_tools=bool(request.tools),
                         prompt_chars=len(request.prompt),
+                        media_tokens=request.media.tokens if request.media else 0,
                         raw_usage=usage,
                         prompt_key=request.prompt_usage_key,
                         prompt_signature=request.prompt_usage_signature,
@@ -769,24 +810,24 @@ class ChatProvider:
             raise ValueError("Tool-enabled requests require a tool executor.")
         if not request.model.strip():
             raise ValueError("Choose a ChatGPT model in Text settings.")
+        effort = normalize_chatgpt_reasoning_effort(request.reasoning_effort)
+        if request.reasoning_effort is not None and effort is None:
+            raise ValueError(
+                "Smart Notes does not support persistent reasoning. Choose a fixed reasoning effort in Text settings."
+            )
         model = next(
             (m for m in self.get_cached_chatgpt_models() if m.model == request.model),
             None,
         )
         if (
             model is not None
-            and request.reasoning_effort is not None
-            and request.reasoning_effort not in model.reasoning_efforts
+            and effort is not None
+            and effort not in model.reasoning_efforts
         ):
             raise ValueError("The selected ChatGPT reasoning effort is unavailable.")
 
-        history: list[dict[str, Any]] = [
-            {
-                "role": "user",
-                "content": [{"type": "input_text", "text": request.prompt}],
-            }
-        ]
-        completed_calls: dict[str, tuple[str, str]] = {}
+        history = [request.user_message(request.prompt)]
+        completed_calls: dict[str, tuple[str, str | Attachment]] = {}
         signatures: dict[str, str] = {}
         seen_responses: set[str] = set()
         usage: dict[str, Any] | None = None
@@ -817,8 +858,8 @@ class ChatProvider:
                     if definitions
                     else [],
                 }
-                if request.reasoning_effort is not None:
-                    payload["reasoning"] = {"effort": request.reasoning_effort}
+                if effort is not None:
+                    payload["reasoning"] = {"effort": effort}
                 response: dict[str, Any] | None = None
                 events = chatgpt_transport.stream_response(payload, headers)
                 async with aclosing(events):
@@ -959,13 +1000,9 @@ class ChatProvider:
                     else:
                         result, _ = await self._run_tool_call(call, tool_executor)
                         completed_calls[call.id] = (signature, result)
-                    history.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": call.id,
-                            "output": result,
-                        }
-                    )
+                    if isinstance(result, Attachment) and result.kind == "audio":
+                        raise ValueError("ChatGPT plan requests do not support audio.")
+                    history.append(response_tool_output(call.id, result))
             raise ResponseFormatError("ChatGPT exceeded the allowed tool rounds.")
 
     async def verify_custom_provider(
@@ -1050,6 +1087,7 @@ class ChatProvider:
             use_tools=bool(request.tools),
             prompt_chars=prompt_chars,
             prompt_bytes=prompt_bytes,
+            media_tokens=request.media.tokens if request.media else 0,
             transport_key=transport_key,
             transport_window=transport_window,
             budget_enabled=bool(config.openai_daily_token_budget_enabled),
@@ -1095,6 +1133,7 @@ class ChatProvider:
                         use_tools=bool(request.tools),
                         prompt_chars=prompt_chars,
                         prompt_bytes=prompt_bytes,
+                        media_tokens=request.media.tokens if request.media else 0,
                     )
                 )
                 if provider_name == "openai":
@@ -1343,27 +1382,36 @@ class ChatProvider:
         self,
         tool_call: TextToolCall,
         tool_executor: ToolExecutor,
-    ) -> tuple[str, bool]:
+    ) -> tuple[str | Attachment, bool]:
         try:
             tool_output = await tool_executor(tool_call.name, tool_call.arguments)
         except Exception as exc:
             return f"Tool error: {exc}", True
 
-        return tool_output, tool_output.startswith("Tool error:")
+        return tool_output, isinstance(tool_output, str) and tool_output.startswith(
+            "Tool error:"
+        )
 
     async def _execute_tool_calls_for_responses(
         self, tool_calls: tuple[TextToolCall, ...], tool_executor: ToolExecutor
-    ) -> list[dict[str, str]]:
-        results: list[dict[str, str]] = []
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        audio: list[dict[str, str]] = []
         for tool_call in tool_calls:
             tool_output, _ = await self._run_tool_call(tool_call, tool_executor)
-            results.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": tool_call.id,
-                    "output": tool_output,
-                }
-            )
+            results.append(response_tool_output(tool_call.id, tool_output))
+            if isinstance(tool_output, Attachment) and tool_output.kind == "audio":
+                audio.extend(
+                    [
+                        {
+                            "type": "input_text",
+                            "text": f"Audio for tool call {tool_call.id}",
+                        },
+                        tool_output.content(),
+                    ]
+                )
+        if audio:
+            results.append({"role": "user", "content": audio})
         return results
 
     async def _execute_tool_calls_for_messages(
@@ -1372,6 +1420,8 @@ class ChatProvider:
         results: list[TextConversationMessage] = []
         for tool_call in tool_calls:
             tool_output, is_error = await self._run_tool_call(tool_call, tool_executor)
+            if isinstance(tool_output, Attachment):
+                raise ValueError("Media tools require the Responses API.")
             results.append(
                 TextConversationMessage(
                     role="tool",
@@ -2756,12 +2806,7 @@ class ChatProvider:
             "model": request.model,
             "input": payload_input
             if isinstance(payload_input, list)
-            else [
-                {
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": payload_input}],
-                }
-            ],
+            else [request.user_message(payload_input)],
             "max_output_tokens": request.max_output_tokens,
             "store": bool(request.tools or previous_response_id),
             "truncation": "disabled",

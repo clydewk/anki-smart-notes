@@ -70,6 +70,7 @@ if TYPE_CHECKING:
 def test_curated_openai_chat_models_are_ordered_and_labeled() -> None:
     assert DEFAULT_CHAT_MODEL == "gpt-5.6-sol"
     assert models.openai_chat_models == [
+        "gpt-6.3-astra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
         "gpt-6.1-terra",
@@ -86,6 +87,7 @@ def test_curated_openai_chat_models_are_ordered_and_labeled() -> None:
         == "gpt-5.5"
     )
     assert models.provider_model_map["openai"] == models.openai_chat_models
+    assert models.openai_model_label("gpt-6.3-astra") == "GPT-6.3 Astra"
     assert models.openai_model_label("gpt-6-astra") == "GPT-6 Astra"
     assert filter_openai_text_models(["gpt-6-astra", "gpt-image-2.5-flare"]) == [
         "gpt-6-astra"
@@ -170,6 +172,13 @@ def test_openai_image_models_include_gpt_image_2() -> None:
 
 
 def test_openai_reasoning_efforts_match_model_family() -> None:
+    assert models.openai_reasoning_efforts_for_model("gpt-6.3-astra") == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
     efforts_56 = models.openai_reasoning_efforts_for_model("gpt-5.6-sol")
     efforts_56_alias = models.openai_reasoning_efforts_for_model("gpt-5.6")
     efforts_55 = models.openai_reasoning_efforts_for_model("gpt-5.5")
@@ -184,6 +193,7 @@ def test_openai_reasoning_efforts_match_model_family() -> None:
 @pytest.mark.parametrize(
     "model,effort,temperature,chat_tools",
     [
+        ("gpt-6.3-astra", "max", False, False),
         ("gpt-6.2-astra", "max", False, False),
         ("gpt-6.2-sol", "low", False, False),
         ("gpt-6.1-terra", "none", True, False),
@@ -244,6 +254,8 @@ def test_retirement_warning_changes_to_failure_on_shutdown(
         ("opaque-model", "default", None, True),
         ("gpt-6-astra", "fast", "https://eu.api.openai.com/v1", False),
         ("gpt-6-sol", "fast", "https://eu.api.openai.com/v1", False),
+        ("gpt-6.3-astra", "fast", None, True),
+        ("gpt-6.3-astra", "ultrafast", None, False),
         ("gpt-6.2-astra", "fast", "https://eu.api.openai.com/v1", True),
         ("gpt-6.2-astra", "ultrafast", "https://eu.api.openai.com/v1", False),
         ("gpt-6.2-sol", "ultrafast", None, True),
@@ -373,34 +385,23 @@ def test_filter_openai_text_models_excludes_non_text_models() -> None:
 
 
 def test_openai_chat_models_for_display_merges_available_models() -> None:
-    available_models = ["gpt-5.5-pro", "gpt-5.4-mini", "gpt-3.5-turbo"]
-
-    assert models.openai_chat_models_for_display(available_models) == [
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
-        "gpt-6.1-terra",
-        "gpt-6-astra",
-        "gpt-6.1-sol",
-        "gpt-6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+    available_models = [
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-healthcare",
+        "gpt-5.5-pro",
+        "gpt-5.4-mini",
+        "gpt-3.5-turbo",
     ]
+
+    assert (
+        models.openai_chat_models_for_display(available_models)
+        == models.openai_chat_models
+    )
     assert models.openai_chat_models_for_display(
         available_models,
         include_available=True,
     ) == [
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
-        "gpt-6.1-terra",
-        "gpt-6-astra",
-        "gpt-6.1-sol",
-        "gpt-6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+        *models.openai_chat_models,
         "gpt-5.5-pro",
         "gpt-5.4-mini",
     ]
@@ -417,6 +418,15 @@ def test_prompt_cache_key_is_stable() -> None:
     key1 = prompt_cache_key_for_request("gpt-5.4", "note-type:Basic:Front:template")
     key2 = prompt_cache_key_for_request("gpt-5.4", "note-type:Basic:Front:template")
     assert key1 == key2
+
+
+def test_prompt_cache_key_with_long_model_name_fits_api_limit() -> None:
+    for model in ("gpt-6.2-astra", "provider/" + "long-model-name" * 100):
+        key = prompt_cache_key_for_request(model, "template")
+        assert len(key) <= 64
+        assert key == prompt_cache_key_for_request(model, "template")
+        assert key != prompt_cache_key_for_request(model + "-other", "template")
+        assert key != prompt_cache_key_for_request(model, "other template")
 
 
 def openai_test_config(*, fast_mode: bool = False) -> SimpleNamespace:
@@ -583,6 +593,9 @@ def make_stream_sse_json(
     ("model", "effort", "expected"),
     [
         ("gpt-5.6-sol", "max", "max"),
+        ("gpt-6.3-astra", "none", "low"),
+        ("gpt-6.3-astra", "xhigh", "xhigh"),
+        ("gpt-6.3-astra", "max", "max"),
         ("gpt-6-astra", None, "low"),
         ("gpt-6-astra", "none", "low"),
         ("gpt-6-astra", "minimal", "low"),
@@ -655,6 +668,7 @@ async def test_openai_payload_with_reasoning(
     ("model", "endpoint", "fast"),
     [
         ("gpt-5.6-sol", None, True),
+        ("gpt-6.3-astra", None, True),
         ("gpt-6-astra", None, True),
         ("gpt-6.1-sol", "https://eu.api.openai.com/v1", True),
     ],
@@ -1418,7 +1432,15 @@ async def test_openai_image_2_uses_supported_high_resolution_size(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "model", ["gpt-5.4", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
+    "model",
+    [
+        "gpt-5.4",
+        "gpt-6-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.3-astra",
+        "gpt-6.1-terra",
+    ],
 )
 async def test_openai_responses_tool_loop_executes_tool_calls(
     monkeypatch: pytest.MonkeyPatch,
@@ -1522,7 +1544,7 @@ async def test_openai_responses_tool_loop_executes_tool_calls(
 
     assert result.text == "tool-backed answer"
     assert result.usage == {"input_tokens": 2, "output_tokens": 3}
-    if model in {"gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"}:
+    if model in {"gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}:
         for payload in payloads:
             assert payload["reasoning"] == {"effort": "low"}
             assert "temperature" not in payload

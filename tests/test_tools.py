@@ -35,12 +35,18 @@ from src.mcp_runtime import (
     McpToolCallResult,
     McpToolSpec,
 )
+from src.media_encoding import Attachment
 from src.nodes import FieldNode
 from src.tool_registry import ToolRegistry
 from tests.mocks import MockConfig
 
 if TYPE_CHECKING:
     from anki.decks import DeckId
+
+
+def tool_json(result: str | Attachment) -> dict[str, Any]:
+    assert isinstance(result, str)
+    return json.loads(result)
 
 
 class FakeNote:
@@ -184,6 +190,8 @@ def test_config_cleanup_migrates_legacy_tools_settings(
     assert config_data["built_in_tools"] == {
         "anki_search_notes": False,
         "anki_get_deck_overview": True,
+        "anki_list_media": False,
+        "anki_read_media": False,
     }
     extras = cfg.prompts_map["note_types"]["Basic"]["1"]["extras"]["Back"]
     assert extras["chat_use_tools"] is True
@@ -310,7 +318,7 @@ async def test_built_in_search_notes_defaults_to_current_deck_and_excludes_curre
     tools = provider.build_tool_registry()
     assert [tool.name for tool in tools] == ["anki_search_notes"]
 
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call("anki_search_notes", {"query": "reading:かな"})
     )
 
@@ -348,7 +356,7 @@ async def test_built_in_search_notes_honors_all_decks_scope_and_limit(
     )
     provider.build_tool_registry()
 
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call(
             "anki_search_notes",
             {"query": "meaning", "scope": "all_decks", "limit": 2},
@@ -388,7 +396,7 @@ async def test_built_in_search_stops_after_one_thousand_candidates(
         {"anki_search_notes": True, "anki_get_deck_overview": False},
     )
     provider.build_tool_registry()
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call(
             "anki_search_notes",
             {
@@ -455,7 +463,7 @@ async def test_built_in_search_notes_supports_field_filters_and_requested_fields
         ]["enum"]
     )
 
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call(
             "anki_search_notes",
             {
@@ -522,7 +530,7 @@ async def test_built_in_search_notes_supports_exact_token_without_substring_fals
     )
     provider.build_tool_registry()
 
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call(
             "anki_search_notes",
             {
@@ -578,7 +586,7 @@ async def test_built_in_search_notes_supports_or_field_filters(
     )
     provider.build_tool_registry()
 
-    payload = json.loads(
+    payload = tool_json(
         await provider.execute_tool_call(
             "anki_search_notes",
             {
@@ -625,7 +633,7 @@ async def test_built_in_deck_overview_returns_current_deck_summary(
     )
     provider.build_tool_registry()
 
-    payload = json.loads(await provider.execute_tool_call("anki_get_deck_overview", {}))
+    payload = tool_json(await provider.execute_tool_call("anki_get_deck_overview", {}))
 
     assert collection.recorded_card_queries[0].endswith(
         '(deck:"*::Japanese" or deck:"Japanese")'
@@ -695,7 +703,7 @@ async def test_tool_registry_merges_built_in_and_mcp_tools(
         == "echo:hello"
     )
 
-    payload = json.loads(
+    payload = tool_json(
         await registry.execute_tool_call("anki_search_notes", {"query": "hello"})
     )
     assert payload["tool"] == "anki_search_notes"

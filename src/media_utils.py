@@ -162,14 +162,23 @@ async def decode_to_png(data: bytes) -> bytes:
         return target.read_bytes()
 
 
-async def run_media_conversion(command: list[str]) -> None:
+async def run_media_conversion(
+    command: list[str], *, capture_output: bool = False
+) -> bytes:
     process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE
+        if capture_output
+        else asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
-        return_code = await asyncio.wait_for(process.wait(), MEDIA_TIMEOUT_SECONDS)
-        if return_code:
-            raise subprocess.CalledProcessError(return_code, command)
+        output, _ = await asyncio.wait_for(process.communicate(), MEDIA_TIMEOUT_SECONDS)
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+        return output or b""
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):

@@ -58,6 +58,7 @@ from ..dag import prompt_has_error
 from ..decks import deck_id_to_name_map, get_all_deck_ids
 from ..field_processor import PromptUsageContext, SpeechResult
 from ..logger import logger, redact_text
+from ..media_inputs import preview_media
 from ..media_utils import image_preview_data
 from ..models import (
     DEFAULT_EXTRAS,
@@ -744,8 +745,19 @@ class PromptDialog(QDialog):
                 description += (
                     f"\nText model: {config.chat_provider} / {config.chat_model}"
                 )
-        self.sample_description.setText(description)
         values = {name.lower(): value for name, value in self.sample_note.items()}
+        if kind == "chat":
+            source = snapshot_note(
+                self.sample_note, self.state.s["selected_deck"]
+            ).media_source()
+            preview = preview_media(self.state.s["prompt"], values, source)
+            if preview:
+                description += f"\nAttachments (source sizes)\n{preview}"
+            if self.state.s["chat_use_tools"] and (
+                settings.get("built_in_tools") or {}
+            ).get("anki_read_media"):
+                description += "\nMedia tools may send additional files from this note."
+        self.sample_description.setText(description)
         extras = DEFAULT_EXTRAS.copy()
         extras.update(
             type=kind,
@@ -1213,12 +1225,14 @@ class PromptDialog(QDialog):
                 on_failure(error)
 
         if field_state["type"] == "chat":
+            media_summary: list[str] = []
 
             def on_chat_success(result: str | None) -> None:
                 response_text = result if result is not None else "No response received"
                 message_parts = [
                     f"Ran with fields: \n{stringified_vals}.",
                     f"Model: {chat_model}",
+                    *media_summary,
                     "",
                     f"Response: {response_text}",
                 ]
@@ -1263,6 +1277,8 @@ class PromptDialog(QDialog):
                     reasoning_effort=chat_settings.get("chat_reasoning_effort"),
                     should_convert_to_html=False,  # Don't show HTML here bc it's confusing
                     use_tools=field_state["chat_use_tools"],
+                    media_source=snapshot.media_source(),
+                    media_summary=media_summary,
                     show_error_box=False,
                     prompt_usage_context=saved_usage_context,
                     usage_scope_id=usage_scope_id,

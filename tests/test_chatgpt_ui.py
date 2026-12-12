@@ -22,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.test_settings_layout import SETTINGS_SETUP
 
 CHATGPT_SETUP = (
@@ -293,8 +295,10 @@ collection.close()
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+@pytest.mark.parametrize("saved_effort", ["saved-effort", "ultra", "persistent"])
 def test_chatgpt_discovery_preserves_saved_selections_and_manual_model_ids(
     tmp_path: Path,
+    saved_effort: str,
 ) -> None:
     script = (
         SETTINGS_SETUP
@@ -302,13 +306,15 @@ def test_chatgpt_discovery_preserves_saved_selections_and_manual_model_ids(
 import src.ui.chat_options as chat_module
 from src.models import ChatGPTModel
 from src.chatgpt_auth import ChatGPTAccount
-settings.update(chat_provider="chatgpt", chat_model="unavailable-saved-model", chat_reasoning_effort="saved-effort")
+saved_effort = sys.argv[2]
+expected_effort = {"ultra": "max", "persistent": None}.get(saved_effort, saved_effort)
+settings.update(chat_provider="chatgpt", chat_model="unavailable-saved-model", chat_reasoning_effort=saved_effort)
 requests = []
 def launch(operation, success, failure=None, **kwargs):
     requests.append((success, failure, kwargs))
 chat_module.run_async_in_background_with_sentry = launch
 chat_module.chatgpt_auth = SimpleNamespace(status=lambda: ChatGPTAccount("person@example.test", "client-1", None), generation=0)
-models = [ChatGPTModel("subscription-model", "Subscription model", ("low", "ultra"), "low")]
+models = [ChatGPTModel("subscription-model", "Subscription model", ("low", "max"), "low")]
 chat_module.chat_provider.get_cached_chatgpt_models = lambda: models
 chat = chat_module.ChatOptions()
 host = QDialog()
@@ -324,16 +330,18 @@ assert requests
 requests[-1][0](models)
 requests[-1][2]["on_finished"]()
 assert chat.state.s["chat_model"] == "unavailable-saved-model"
-assert chat.state.s["chat_reasoning_effort"] == "saved-effort"
+assert chat.state.s["chat_reasoning_effort"] == expected_effort
+assert chat.reasoning_effort.findText("persistent") == -1
 assert "not returned" in chat.model_warning.text()
 assert chat.chat_model.isEditable()
 assert chat.show_available_models.isHidden()
 assert scroll.horizontalScrollBar().maximum() == 0
 chat.chat_model.setCurrentText("Subscription model")
 assert chat.state.s["chat_model"] == "subscription-model"
-assert chat.state.s["chat_reasoning_effort"] == "low"
-chat.reasoning_effort.setCurrentText("Ultra")
-assert chat.state.s["chat_reasoning_effort"] == "ultra"
+assert chat.state.s["chat_reasoning_effort"] == ("max" if saved_effort == "ultra" else "low")
+chat.reasoning_effort.setCurrentText("Maximum")
+assert chat.state.s["chat_reasoning_effort"] == "max"
+assert "ultra" not in chat.state.s["chat_reasoning_efforts"]
 assert chat.model_warning.isHidden()
 chat.chat_model.setCurrentText("manual-model-id")
 assert chat.state.s["chat_model"] == "manual-model-id"
@@ -346,14 +354,19 @@ assert chat.refresh_models.isEnabled()
 assert chat.refresh_models.text() == "Retry"
 chat.chat_provider.setCurrentText("OpenAI")
 assert not chat.temperature.isHidden()
+provider_settings = chat.state.s["provider_settings"]
+provider_settings["chatgpt"]["reasoning_effort"] = saved_effort
+chat.state.update({"provider_settings": provider_settings})
 chat.chat_provider.setCurrentText("ChatGPT")
 assert chat.state.s["chat_model"] == "manual-model-id"
+assert chat.state.s["chat_reasoning_effort"] == expected_effort
+assert chat.reasoning_effort.findText("persistent") == -1
 host.reject()
 collection.close()
 """
     )
     completed = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", script, str(tmp_path), saved_effort],
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         capture_output=True,
         text=True,

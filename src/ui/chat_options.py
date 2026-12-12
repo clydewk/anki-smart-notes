@@ -37,6 +37,7 @@ from ..chat_provider import chat_provider
 from ..chatgpt_auth import ChatGPTAuthError, chatgpt_auth
 from ..config import config, key_or_config_val
 from ..logger import redact_text
+from ..media_inputs import supported_media
 from ..models import (
     GOOGLE_THINKING_LEVELS,
     ChatGPTModel,
@@ -45,6 +46,7 @@ from ..models import (
     OpenAIReasoningEffort,
     OverridableChatOptionsDict,
     ProviderSettings,
+    normalize_chatgpt_reasoning_effort,
     openai_chat_models_for_display,
     openai_model_label,
     openai_reasoning_efforts_for_model,
@@ -175,7 +177,10 @@ class ChatOptions(QWidget):
         self.show_available_models = ReactiveCheckBox(
             self.state, "show_available_openai_models"
         )
-        self.show_available_models.setText("Show discovered OpenAI models")
+        self.show_available_models.setText("Show more models")
+        self.show_available_models.setAccessibleName(
+            "Show discovered OpenAI API models"
+        )
         self.show_available_models.on_change.connect(
             self._on_show_available_openai_models_change
         )
@@ -232,7 +237,7 @@ class ChatOptions(QWidget):
         text_rules.setLayout(text_layout)
         text_rules.setHidden(not self._show_text_processing)
         self.convert_box = ReactiveCheckBox(self.state, "chat_markdown_to_html")
-        self.convert_box.setText("Render Markdown formatting in Anki fields")
+        self.convert_box.setText("Render Markdown")
         text_layout.addRow(self.convert_box)
         convert_explainer = QLabel(
             "Render lists, emphasis and code blocks safely. Basic HTML formatting is preserved with either setting."
@@ -255,12 +260,17 @@ class ChatOptions(QWidget):
         self.reasoning_help.setFont(font_small)
         advanced_layout.addRow(self.reasoning_help)
 
+        self.media_help = QLabel()
+        self.media_help.setWordWrap(True)
+        self.media_help.setFont(font_small)
+        advanced_layout.addRow(self.media_help)
+
         tools = QGroupBox("Tools")
         tools_layout = default_form_layout()
         tools.setLayout(tools_layout)
         tools.setHidden(not self._show_tools_toggle)
         self.use_tools_box = ReactiveCheckBox(self.state, "chat_use_tools")
-        self.use_tools_box.setText("Use enabled tools by default")
+        self.use_tools_box.setText("Allow tools")
         tools_layout.addRow(self.use_tools_box)
         tools_desc = QLabel(
             "Choose available tools on the Tools page. Individual Smart Fields can override this default. Tool calls may share referenced note data with an external server."
@@ -310,7 +320,9 @@ class ChatOptions(QWidget):
     def _update_editable_state(self, provider: str) -> None:
         is_custom = provider == "chatgpt" or provider not in all_chat_providers
         self.chat_model.setEditable(is_custom)
-        self.chat_model.setPlaceholderText("Choose or enter a model ID")
+        self.chat_model.setPlaceholderText(
+            "Model ID" if is_custom else "Choose a model"
+        )
 
     def _update_available_models_visibility(self, provider: str) -> None:
         self.discovery.setVisible(provider in {"openai", "chatgpt"})
@@ -392,11 +404,13 @@ class ChatOptions(QWidget):
         elif models and text != "chatgpt":
             new_model = models[0]
 
-        if text == "chatgpt" and not last_settings:
-            new_effort = None
         efforts = self._reasoning_efforts(text, new_model)
-
         if text == "chatgpt":
+            new_effort = (
+                normalize_chatgpt_reasoning_effort(new_effort)
+                if last_settings
+                else None
+            )
             if new_effort and new_effort not in efforts:
                 efforts.append(new_effort)
         elif new_effort not in efforts:
@@ -458,6 +472,10 @@ class ChatOptions(QWidget):
         ret["provider_settings"] = deepcopy(config.provider_settings or {})
 
         current_provider = ret["chat_provider"]
+        if current_provider == "chatgpt":
+            ret["chat_reasoning_effort"] = normalize_chatgpt_reasoning_effort(
+                ret["chat_reasoning_effort"]
+            )
         if current_provider in provider_model_map:
             if current_provider == "chatgpt":
                 ret["chat_models"] = [
@@ -591,6 +609,15 @@ class ChatOptions(QWidget):
             provider in {"openai", "chatgpt"}
             or provider not in all_chat_providers
             or (provider == "google" and model in GOOGLE_THINKING_LEVELS)
+        )
+        kinds = supported_media(
+            provider, model, chat_provider.get_cached_chatgpt_models()
+        )
+        self.media_help.setVisible(bool(kinds))
+        self.media_help.setText(
+            "Referenced fields automatically send images and audio."
+            if "audio" in kinds
+            else "Referenced fields automatically send images. Audio requires GPT-6.3 Astra with OpenAI API."
         )
         self.chat_model.setToolTip(model)
         self.reasoning_effort.setEnabled(supports_reasoning)

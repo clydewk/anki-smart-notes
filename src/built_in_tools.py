@@ -30,15 +30,17 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from .chat_provider import TextToolDefinition
 from .collection_ops import query_collection
 from .constants import GLOBAL_DECK_ID
+from .media_encoding import Attachment
 
 if TYPE_CHECKING:
+    from .media_inputs import MediaInputs
     from .models import BuiltInToolId, BuiltInToolsConfig
 
 SearchScope = Literal["current_deck", "current_note_type", "all_decks"]
 DeckOverviewScope = Literal["current_deck", "all_decks"]
 FieldMatchMode = Literal["exact", "contains", "regex", "exact_token"]
 FieldFilterMode = Literal["and", "or"]
-BuiltInToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
+BuiltInToolHandler = Callable[[dict[str, Any]], Awaitable[str | Attachment]]
 
 SEARCH_LIMIT_DEFAULT = 5
 SEARCH_LIMIT_MAX = 10
@@ -65,6 +67,7 @@ class BuiltInToolContext:
     note_type: str
     note_type_fields: tuple[str, ...]
     field_name: str
+    media: MediaInputs | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,30 @@ BUILT_IN_TOOL_METADATA: tuple[BuiltInToolMetadata, ...] = (
                 },
                 "deck_name": {"type": "string"},
             },
+        },
+    ),
+    BuiltInToolMetadata(
+        id="anki_list_media",
+        title="List note media",
+        description="List available media fields on this note and their attachment types in order, without sending files.",
+        input_schema={
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    ),
+    BuiltInToolMetadata(
+        id="anki_read_media",
+        title="Read note media",
+        description="Send an attachment from a field on this note, including fields outside the prompt. Use a field name and zero-based index. Only media supported by the selected model and provider is available.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "field": {"type": "string"},
+                "index": {"type": "integer", "minimum": 0},
+            },
+            "required": ["field", "index"],
+            "additionalProperties": False,
         },
     ),
 )
@@ -273,8 +300,15 @@ class BuiltInToolProvider:
             "anki_get_deck_overview": self._handle_anki_get_deck_overview,
         }
 
+        if self._context.media and self._context.media.supported:
+            handlers.update(
+                anki_list_media=self._list_media, anki_read_media=self._read_media
+            )
+
         for metadata in BUILT_IN_TOOL_METADATA:
-            if not self._enabled_tools.get(metadata.id, False):
+            if metadata.id not in handlers or not self._enabled_tools.get(
+                metadata.id, False
+            ):
                 continue
             self._tool_map[metadata.id] = handlers[metadata.id]
             if metadata.id == "anki_search_notes":
@@ -293,7 +327,26 @@ class BuiltInToolProvider:
     def handles(self, tool_name: str) -> bool:
         return tool_name in self._tool_map
 
-    async def execute_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> str:
+    async def _list_media(self, arguments: dict[str, Any]) -> str:
+        assert self._context.media
+        if arguments:
+            raise ValueError("Listing note media takes no arguments.")
+        return json_output({"fields": self._context.media.inventory()})
+
+    async def _read_media(self, arguments: dict[str, Any]) -> str | Attachment:
+        assert self._context.media
+        name, index = arguments.get("field"), arguments.get("index", 0)
+        if (
+            arguments.keys() - {"field", "index"}
+            or not isinstance(name, str)
+            or type(index) is not int
+        ):
+            raise ValueError("Use a field name and a zero-based index.")
+        return await self._context.media.read(name, index)
+
+    async def execute_tool_call(
+        self, tool_name: str, arguments: dict[str, Any]
+    ) -> str | Attachment:
         handler = self._tool_map.get(tool_name)
         if handler is None:
             raise Exception(f"Unknown built-in tool: {tool_name}")

@@ -35,9 +35,12 @@ from src.chat_provider import ChatProvider, TextGenerationRequest, TextToolDefin
 from src.chatgpt_auth import chatgpt_auth
 from src.chatgpt_transport import chatgpt_transport
 from src.mcp_runtime import McpRuntime
+from src.media_inputs import MediaInputs, MediaSource
+from src.models import ChatGPTModel
 from src.provider_runtime import ResponseFormatError, request_accounting
 from src.tool_registry import ToolRegistry
 from tests.test_mcp import make_mcp_config, make_stdio_server_script
+from tests.test_media_inputs import PNG
 from tests.test_tools import FakeCollection, FakeNote, use_collection
 
 if TYPE_CHECKING:
@@ -160,7 +163,7 @@ async def test_native_payload_and_final_answer_only(
     assert result.usage == {"input_tokens": 5, "output_tokens": 2}
     payload = sent[0]["payload"]
     assert payload["model"] == "opaque-model"
-    assert payload["reasoning"] == {"effort": "ultra"}
+    assert payload["reasoning"] == {"effort": "max"}
     assert payload["store"] is False
     assert payload["stream"] is True
     assert payload["tools"] == []
@@ -185,6 +188,109 @@ async def test_native_payload_and_final_answer_only(
         "service_tier",
     }
     assert isinstance(payload["input"], list)
+
+
+@pytest.mark.parametrize("effort", [None, "low", "max", "ultra", "future"])
+@pytest.mark.parametrize("cached", [False, True])
+async def test_reasoning_normalizes_saved_ultra_before_catalog_validation(
+    native_provider: ChatProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    effort: str | None,
+    cached: bool,
+) -> None:
+    if cached:
+        monkeypatch.setattr(
+            chatgpt_transport,
+            "get_cached_models",
+            lambda: [
+                ChatGPTModel("opaque-model", "Model", ("low", "max", "future"), "low")
+            ],
+        )
+    sent = install_peer(monkeypatch, [[completion([answer()])]])
+    result = await native_provider.generate_text(
+        replace(request(), reasoning_effort=effort)
+    )
+    assert result.text == "Definition"
+    if effort is None:
+        assert "reasoning" not in sent[0]["payload"]
+    else:
+        assert sent[0]["payload"]["reasoning"] == {
+            "effort": "max" if effort == "ultra" else effort
+        }
+
+
+async def test_saved_persistent_reasoning_is_rejected_without_a_cached_catalog(
+    native_provider: ChatProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = install_peer(monkeypatch, [])
+    with pytest.raises(ValueError, match="persistent reasoning"):
+        await native_provider.generate_text(
+            replace(request(), model="gpt-6.3-astra", reasoning_effort="persistent")
+        )
+    assert not sent
+
+
+async def test_chatgpt_images_in_prompt_and_tool_history(
+    native_provider: ChatProvider, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in ("one", "two"):
+        (tmp_path / f"{name}.png").write_bytes(PNG)
+    values = {
+        "front": "<img src=one.png>",
+        "other": "<img src=two.png>",
+        "voice": "[sound:test.wav]",
+    }
+    catalog = [
+        ChatGPTModel(
+            "opaque-model",
+            "Model",
+            ("max",),
+            "max",
+            input_modalities=("text", "image", "audio"),
+        )
+    ]
+    media = MediaInputs(
+        MediaSource(tmp_path, values),
+        values,
+        "chatgpt",
+        "opaque-model",
+        catalog,
+        "back",
+    )
+    await media.prepare("Read {{Front}}")
+    assert media.inventory() == {"front": ["image"], "other": ["image"]}
+    registry = ToolRegistry(
+        context=BuiltInToolContext(1, 1, "Deck", "Basic", tuple(values), "back", media),
+        built_in_tools={
+            "anki_search_notes": False,
+            "anki_get_deck_overview": False,
+            "anki_list_media": True,
+            "anki_read_media": True,
+        },
+        mcp_servers=[],
+    )
+    definitions, _ = await registry.build_tool_registry()
+    listed = await registry.execute_tool_call("anki_list_media", {})
+    assert isinstance(listed, str) and "two.png" not in listed
+    with pytest.raises(ValueError):
+        await registry.execute_tool_call(
+            "anki_read_media", {"field": "other", "path": "one.png"}
+        )
+    call = {
+        **tool(),
+        "name": "anki_read_media",
+        "arguments": '{"field":"other","index":0}',
+    }
+    sent = install_peer(
+        monkeypatch, [[completion([call])], [completion([answer()], response_id="r2")]]
+    )
+    result = await native_provider.generate_text(
+        replace(request(), media=media, tools=definitions), registry.execute_tool_call
+    )
+    assert result.text == "Definition"
+    assert sent[0]["payload"]["input"][0]["content"][1]["type"] == "input_image"
+    assert sent[1]["payload"]["input"][-1]["output"][0]["type"] == "input_image"
+    assert sent[1]["payload"]["input"][0] == sent[0]["payload"]["input"][0]
 
 
 async def test_tool_history_retains_opaque_reasoning_and_deduplicates_calls(

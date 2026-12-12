@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from anki.decks import DeckId
     from anki.notes import Note, NoteId
 
+    from src.media_inputs import MediaSource
     from src.models import TTSDeliveryMode
 
 NOTE_TYPE_NAME = "note_type_1"
@@ -1460,6 +1461,50 @@ async def test_targeted_generation_rejects_cycles_before_traversal(
         await asyncio.wait_for(
             processor.process_snapshot(make_snapshot(note), target_field="a"), 0.1
         )
+
+
+@pytest.mark.asyncio
+async def test_pending_media_reaches_dependents_before_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note = MockNote(
+        NOTE_TYPE_NAME,
+        {
+            "source": "hello",
+            "audio": "",
+            "explanation": "",
+            "picture": "<img src='a.png'>",
+        },
+    )
+    processor = setup_data(
+        monkeypatch,
+        note,
+        {"audio": "{{source}}", "explanation": "{{audio}}"},
+        {},
+        False,
+    )
+    extras = processor.config.prompts_map["note_types"][NOTE_TYPE_NAME]["1"]["extras"]
+    extras["audio"].update(type="tts")
+
+    async def resolve(
+        node: Any, *, media_source: "MediaSource", values: dict[str, str], **kwargs: Any
+    ) -> ResolvedField:
+        if node.field == "audio":
+            return ResolvedField(
+                "[sound:new.wav]", PendingMedia("new.wav", b"new recording")
+            )
+        assert (
+            media_source.read("audio", values["audio"], "new.wav") == b"new recording"
+        )
+        media_source.accessed.add("picture")
+        return ResolvedField("hello")
+
+    monkeypatch.setattr(processor.field_processor, "resolve", resolve)
+    result = await processor.process_snapshot(
+        make_snapshot(note), target_field="explanation"
+    )
+    assert result.updates["explanation"] == "hello"
+    assert result.original_values["picture"] == "<img src='a.png'>"
 
 
 @pytest.mark.asyncio

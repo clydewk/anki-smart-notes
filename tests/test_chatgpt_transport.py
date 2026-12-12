@@ -304,6 +304,54 @@ def test_malformed_catalog_never_becomes_empty_success(payload: dict[str, Any]) 
         parse_models(payload)
 
 
+def test_catalog_normalizes_ultra_and_deduplicates_max() -> None:
+    models = parse_models(
+        {
+            "models": [
+                {
+                    "slug": "gpt-6-astra",
+                    "display_name": "GPT-6 Astra",
+                    "visibility": "list",
+                    "supported_reasoning_levels": [
+                        {"effort": effort} for effort in ("low", "max", "ultra")
+                    ],
+                    "default_reasoning_level": "ultra",
+                }
+            ]
+        }
+    )
+    assert models[0].reasoning_efforts == ("low", "max")
+    assert models[0].default_reasoning_effort == "max"
+
+
+@pytest.mark.parametrize(
+    "default, expected", [("medium", "medium"), ("persistent", None)]
+)
+def test_catalog_excludes_persistent_reasoning(
+    default: str, expected: str | None
+) -> None:
+    fixed = ("low", "medium", "high", "xhigh", "max")
+    (model,) = parse_models(
+        {
+            "models": [
+                {
+                    "slug": "gpt-6.3-astra",
+                    "display_name": "GPT-6.3-Astra",
+                    "visibility": "list",
+                    "supported_reasoning_levels": [
+                        {"effort": effort} for effort in (*fixed, "persistent")
+                    ],
+                    "default_reasoning_level": default,
+                    "input_modalities": ["text", "image", "audio"],
+                }
+            ]
+        }
+    )
+    assert model.reasoning_efforts == fixed
+    assert model.default_reasoning_effort == expected
+    assert model.input_modalities == ("text", "image", "audio")
+
+
 async def test_control_request_bound_and_account_change(
     account: TestAccount,
     http_client: Callable[[httpx.AsyncClient], None],

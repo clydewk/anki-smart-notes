@@ -50,6 +50,7 @@ from ..field_processor import SpeechResult, field_processor
 from ..job_context import JobContext
 from ..logger import logger, redact_text
 from ..markdown import convert_markdown_to_html, convert_text_to_html
+from ..media_inputs import preview_media
 from ..media_utils import get_media_path, image_preview_data
 from ..models import DEFAULT_EXTRAS, OverrideableTTSOptionsDict
 from ..note_processor import NoteSnapshot, PendingMedia, ProcessedNote, snapshot_note
@@ -341,6 +342,7 @@ class CustomTextPrompt(CustomPrompt):
                 deck_name=snapshot.deck_name,
                 field_order=snapshot.field_order,
                 values=snapshot.lower_values(),
+                media_source=snapshot.media_source(),
                 deck_id=snapshot.deck_id,
                 prompt=prompt,
                 field_lower=self._field_upper.lower(),
@@ -358,7 +360,23 @@ class CustomTextPrompt(CustomPrompt):
 
     def render_custom_model(self) -> QWidget:
         self._chat_options = ChatOptions(show_text_processing=False)
+        self.media_preview = QLabel()
+        self.media_preview.setTextFormat(Qt.TextFormat.PlainText)
+        self.media_preview.setWordWrap(True)
+        self.media_preview.setFont(font_small)
+        self.left_layout.insertWidget(self.left_layout.count() - 1, self.media_preview)
+        self._prompt_window.textChanged.connect(self._preview_media)
+        self._preview_media()
         return self._chat_options
+
+    def _preview_media(self) -> None:
+        summary = preview_media(
+            self._prompt_window.toPlainText(),
+            self._original.lower_values(),
+            self._original.media_source(),
+        )
+        self.media_preview.setText(summary)
+        self.media_preview.setVisible(bool(summary))
 
     def has_output(self) -> bool:
         return bool(self._response_edit.toPlainText())

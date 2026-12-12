@@ -24,7 +24,9 @@ The OpenAI token setting is an **estimated token guard**, not an exact billing c
 
 ## Text and image models
 
-The Text page includes GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.1 Terra alongside supported older models. Reasoning, temperature, and tool controls follow each model's capabilities. Existing selections are preserved. Models with announced shutdown dates display warnings; retired selections remain visible for correction and cannot generate.
+The Text page includes GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.1 Terra alongside supported older models. Reasoning, temperature, and tool controls follow each model's capabilities. Existing selections are preserved. Models with announced shutdown dates display warnings. Retired selections remain visible for correction and cannot generate.
+
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) supports fixed reasoning efforts from Low through Maximum. Smart Notes excludes persistent reasoning from the ChatGPT picker. If you use Ultrafast, switch to Fast or a default speed before generating with GPT-6.3 Astra.
 
 Choose processing speed on **Providers → OpenAI text requests**. **Project default** follows the API project's setting, **Standard** explicitly requests standard processing, and **Fast** and **Ultrafast** request premium processing. Ultrafast supports GPT-6.2 Astra, GPT-6.2 Sol and GPT-6 Astra with global/US processing. GPT-6.1 Sol also supports EU Ultrafast. Unsupported combinations fail before generation rather than switching tiers. These controls apply to API-key text requests; the native ChatGPT connection retains its account-provided models and options. See [OpenAI's speed documentation](https://developers.openai.com/api/docs/guides/ultrafast-mode) for availability and pricing.
 
@@ -33,6 +35,28 @@ Claude offers Sonnet, Haiku and Opus 5.5. DeepSeek offers Flash and V4 Pro. Save
 Google image choices include Nano Banana 2.1, Flash-Lite Image (1K), and Gemini 3 Pro Image. Replicate offers FLUX.2 Pro and FLUX Schnell.
 
 GPT Image 2.6 and 2.5 Sunburst and Flare support all six rendering qualities, including `xhigh` and `max`. Image size choices show the requested dimensions and aspect ratio; large sizes are experimental. GPT Image requests allow three minutes for a response. A network failure after possible submission is not automatically replayed, since the original generation may have succeeded.
+
+## Using pictures and recordings in text prompts
+
+Smart Notes automatically attaches local pictures and recordings from fields you reference in text prompts, including existing Smart Fields and the Prompt Palette. Text-only prompts work as before. For example, if `Picture` contains `<img src="scene.webp">` and `SentenceAudio` contains `[sound:sentence.mp3]`, try this prompt.
+
+> Explain {{Expression}} in the context of {{Sentence}}. Use {{Picture}} to identify who is speaking. Listen to {{SentenceAudio}} and explain the speaker’s tone.
+
+The model receives the attachments in prompt order, alongside the surrounding text. Repeated references share an attachment. The preview lists filenames and source sizes. Check the preview before running a batch, especially on imported notes. Audio and image inputs consume tokens.
+
+- **Images** work with OpenAI vision models and ChatGPT models that advertise image input.
+- **Audio** requires GPT-6.3 Astra on the OpenAI API. [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) currently excludes audio. An unsupported direct attachment stops that field without switching providers.
+- Smart Notes reads local Anki media, including files produced by earlier fields in the same run. It does not fetch remote URLs. Missing or unreadable files cause a field error.
+- Smart Notes can send PNG, JPEG, WebP and static GIF images directly, along with WAV, MP3, Ogg, M4A and WebM recordings. Animated images use their first frame. Install FFmpeg for conversions such as AVIF and FLAC, and FFprobe for more accurate audio duration estimates. Original files stay unchanged.
+- Each generated field allows up to 16 distinct attachments, 32 MiB per source file, and 20 minutes of audio combined. Encoded media is limited to 48 MiB for API requests and 7 MiB for ChatGPT. Smart Notes attempts to shrink large images. Provider limits may be lower. Batch estimates use approximate media costs until files are prepared.
+
+### Letting the model choose attachments
+
+On the **Tools** page, enable **List note media** and **Read note media**. Both are off by default. Also allow tools for the Smart Field. The list tool reports field names and attachment types. The read tool can send a selected attachment from **any other field on the current note**, even if the prompt doesn't reference it. The model cannot supply a filename, path, URL or another note ID.
+
+> Explain {{Expression}} in {{Sentence}}. If it’s ambiguous, list the available media and inspect the screenshot or recording that would help most.
+
+Reference an attachment directly when it is essential. A direct reference also tells Smart Notes to generate that source field first. Tool requests use the media available when the field runs.
 
 ## Speech delivery
 

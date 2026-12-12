@@ -405,6 +405,17 @@ finally:
 assert not child.state.s["is_loading_prompt"]
 assert set(chat_usage_tracker._scopes) == before_scopes
 assert any("captured source" in str(message) for message in messages)
+assert "chat_media" not in parent.draft_settings()
+child.state.update({"prompt": "Explain {{Front}}"})
+note["Front"] = '<img src="example.png">'
+collection.media.write_data("example.png", b"sample")
+child.load_sample()
+assert "example.png" in child.sample_description.text()
+assert "KiB" in child.sample_description.text()
+child.state.update({"use_custom_model": True})
+assert "example.png" in child.sample_description.text()
+child.state.update({"use_custom_model": False})
+note["Front"] = "later source"
 
 child.state.update({"prompt": "Again {{Front}}"})
 child.on_test()
