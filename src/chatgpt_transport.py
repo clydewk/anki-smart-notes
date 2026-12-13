@@ -199,18 +199,25 @@ def parse_models(payload: dict[str, Any]) -> list[ChatGPTModel]:
         model, label = entry.get("slug"), entry.get("display_name")
         levels = entry.get("supported_reasoning_levels", [])
         default = entry.get("default_reasoning_level")
+        tiers = entry.get("service_tiers", [])
         modalities = entry.get("input_modalities", [])
         if (
             not isinstance(model, str)
             or not model
             or not isinstance(label, str)
             or not isinstance(levels, list)
+            or not isinstance(tiers, list)
             or not isinstance(modalities, list)
             or not all(isinstance(kind, str) for kind in modalities)
             or (default is not None and not isinstance(default, str))
         ):
             raise ResponseFormatError("ChatGPT returned an invalid model catalog.")
         efforts: list[str] = []
+        service_tiers: list[str] = []
+        for tier in tiers:
+            if not isinstance(tier, dict) or not isinstance(tier.get("id"), str):
+                raise ResponseFormatError("ChatGPT returned invalid processing speeds.")
+            service_tiers.append(tier["id"])
         for level in levels:
             if not isinstance(level, dict) or not isinstance(level.get("effort"), str):
                 raise ResponseFormatError("ChatGPT returned invalid reasoning options.")
@@ -222,7 +229,8 @@ def parse_models(payload: dict[str, Any]) -> list[ChatGPTModel]:
             label,
             tuple(dict.fromkeys(efforts)),
             normalize_chatgpt_reasoning_effort(default),
-            tuple(modalities),
+            input_modalities=tuple(modalities),
+            service_tiers=tuple(service_tiers),
         )
     return list(models.values())
 
@@ -328,7 +336,9 @@ class ChatGPTTransport:
             ) from None
 
     async def stream_response(
-        self, payload: dict[str, Any], headers: dict[str, str]
+        self,
+        payload: dict[str, Any],
+        field_timeout: asyncio.Timeout | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
         try:
             body = json.dumps(
@@ -344,10 +354,23 @@ class ChatGPTTransport:
         generation = chatgpt_auth.generation if generation is None else generation
         revision = self._check_available(generation)
         controller = provider_runtime.controller(f"chatgpt:{generation}", 4)
-        await controller.acquire()
+        # Queue time is local contention. Keep one active-time budget across tool rounds.
+        loop = asyncio.get_running_loop()
+        queued_at = loop.time()
+        deadline = field_timeout.when() if field_timeout else None
+        if field_timeout is not None and deadline is not None and deadline > queued_at:
+            field_timeout.reschedule(None)
+            try:
+                await controller.acquire()
+            finally:
+                field_timeout.reschedule(deadline + (loop.time() - queued_at))
+        else:
+            await controller.acquire()
         try:
             self._check_available(generation, revision)
             client = await provider_runtime.get_http_client()
+            # A queued request may outlive the access token it started with.
+            headers = await chatgpt_auth.headers()
             self._check_available(generation, revision)
             accounting = request_accounting.get()
             if accounting is not None:
@@ -378,13 +401,14 @@ class ChatGPTTransport:
                         request_id,
                         revision,
                     )
-                if (
+                content_type = (
                     response.headers.get("content-type", "")
                     .split(";", 1)[0]
                     .strip()
                     .lower()
-                    != "text/event-stream"
-                ):
+                )
+                # Plan responses can omit Content-Type while still streaming SSE.
+                if content_type and content_type != "text/event-stream":
                     if accounting is not None:
                         with suppress(ResponseFormatError):
                             accounting.observe(await bounded_json(response))

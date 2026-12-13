@@ -84,12 +84,15 @@ def http_client(monkeypatch: pytest.MonkeyPatch) -> Callable[[httpx.AsyncClient]
 
 
 async def collect(transport: ChatGPTTransport) -> list[dict[str, Any]]:
-    return [event async for event in transport.stream_response({"model": "test"}, {})]
+    return [event async for event in transport.stream_response({"model": "test"})]
 
 
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("content_type", [None, "text/event-stream; charset=utf-8"])
 async def test_sse_chunk_framing_and_usage_replacement(
-    http_client: Callable[[httpx.AsyncClient], None], ending: bytes
+    http_client: Callable[[httpx.AsyncClient], None],
+    ending: bytes,
+    content_type: str | None,
 ) -> None:
     events = [
         {"type": "response.in_progress", "response": {"usage": {"input_tokens": 3}}},
@@ -117,7 +120,7 @@ async def test_sse_chunk_framing_and_usage_replacement(
             transport=httpx.MockTransport(
                 lambda _: httpx.Response(
                     200,
-                    headers={"Content-Type": "text/event-stream; charset=utf-8"},
+                    headers={"Content-Type": content_type} if content_type else {},
                     stream=ChunkStream(
                         [data[i : i + 3] for i in range(0, len(data), 3)]
                     ),
@@ -276,6 +279,10 @@ async def test_catalog_is_authenticated_preserves_reasoning_and_invalidates_cach
                         "visibility": "list",
                         "supported_reasoning_levels": [{"effort": "future"}],
                         "default_reasoning_level": "future",
+                        "service_tiers": [
+                            {"id": "priority", "name": "Fast"},
+                            {"id": "ultrafast", "name": "Ultrafast"},
+                        ],
                     },
                     {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"},
                 ]
@@ -289,6 +296,7 @@ async def test_catalog_is_authenticated_preserves_reasoning_and_invalidates_cach
         assert [model.model for model in models] == ["new-model"]
         assert models[0].reasoning_efforts == ("future",)
         assert models[0].default_reasoning_effort == "future"
+        assert models[0].service_tiers == ("priority", "ultrafast")
         assert transport.get_cached_models() == models
         models.clear()
         assert transport.get_cached_models()
@@ -342,6 +350,7 @@ def test_catalog_excludes_persistent_reasoning(
                         {"effort": effort} for effort in (*fixed, "persistent")
                     ],
                     "default_reasoning_level": default,
+                    "service_tiers": [{"id": "priority"}],
                     "input_modalities": ["text", "image", "audio"],
                 }
             ]
@@ -349,7 +358,20 @@ def test_catalog_excludes_persistent_reasoning(
     )
     assert model.reasoning_efforts == fixed
     assert model.default_reasoning_effort == expected
+    assert model.service_tiers == ("priority",)
     assert model.input_modalities == ("text", "image", "audio")
+
+
+@pytest.mark.parametrize("body", [b'{"text":"not SSE"}', b"data: invalid\n\n"])
+async def test_missing_content_type_does_not_accept_invalid_streams(
+    http_client: Callable[[httpx.AsyncClient], None], body: bytes
+) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        http_client(client)
+        with pytest.raises(ResponseFormatError):
+            await collect(ChatGPTTransport())
 
 
 async def test_control_request_bound_and_account_change(
@@ -434,6 +456,7 @@ async def test_stream_request_content_type_and_accept_headers(
         assert str(request.url) == "https://api.openai.com/v1/responses"
         assert request.headers["Accept"] == "text/event-stream"
         assert request.headers["Content-Type"] == "application/json"
+        assert "session-id" not in request.headers
         assert json.loads(request.content) == {"model": "test"}
         return httpx.Response(
             200,
@@ -493,15 +516,62 @@ async def test_usage_limit_pauses_every_model_until_explicit_resume(
         with pytest.raises(ChatGPTTransportError, match="paused"):
             _ = [
                 event
-                async for event in transport.stream_response(
-                    {"model": "another-model"}, {}
-                )
+                async for event in transport.stream_response({"model": "another-model"})
             ]
         assert requests == 1
         transport.resume_after_usage_review()
         assert not transport.usage_limit_reached
         assert await collect(transport) == [{"type": "done"}]
         assert requests == 2
+
+
+async def test_field_deadline_pauses_only_while_queued(
+    http_client: Callable[[httpx.AsyncClient], None],
+    account: TestAccount,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full, release = asyncio.Event(), asyncio.Event()
+    timer = asyncio.timeout(None)
+    calls = 0
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 4:
+            full.set()
+        await release.wait()
+        if calls == 5:
+            assert request.headers["Authorization"] == "Bearer refreshed"
+            deadline = timer.when()
+            assert deadline is not None
+            assert 0 < deadline - asyncio.get_running_loop().time() <= 1
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    transport = ChatGPTTransport()
+
+    async def queued() -> None:
+        async with timer:
+            timer.reschedule(asyncio.get_running_loop().time() + 1)
+            assert [event async for event in transport.stream_response({}, timer)] == [
+                {"type": "done"}
+            ]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        http_client(client)
+        workers = [asyncio.create_task(collect(transport)) for _ in range(4)]
+        await asyncio.wait_for(full.wait(), 1)
+        waiting = asyncio.create_task(queued())
+        await asyncio.sleep(0)
+        assert timer.when() is None
+        monkeypatch.setattr(
+            account,
+            "headers",
+            AsyncMock(return_value={"Authorization": "Bearer refreshed"}),
+        )
+        release.set()
+        await asyncio.gather(*workers)
+        await waiting
+        assert calls == 5
 
 
 async def test_usage_limit_prevents_already_queued_requests_from_dispatching(

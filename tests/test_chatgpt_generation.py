@@ -47,14 +47,19 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
     from pathlib import Path
 
+    from tests.mocks import MockConfig
+
 
 @pytest.fixture
-def native_provider(monkeypatch: pytest.MonkeyPatch) -> ChatProvider:
+def native_provider(
+    monkeypatch: pytest.MonkeyPatch, mock_config: MockConfig
+) -> ChatProvider:
     @asynccontextmanager
     async def session() -> AsyncGenerator[None]:
         yield
 
     monkeypatch.setattr(chatgpt_auth, "session", session)
+    monkeypatch.setattr("src.chat_provider.config", mock_config)
     monkeypatch.setattr(
         chatgpt_auth,
         "headers",
@@ -127,10 +132,10 @@ def install_peer(
     sent: list[dict[str, Any]] = []
 
     async def stream(
-        payload: dict[str, Any], headers: dict[str, str]
+        payload: dict[str, Any], field_timeout: asyncio.Timeout
     ) -> AsyncIterator[dict[str, Any]]:
         index = len(sent)
-        sent.append({"payload": deepcopy(payload), "headers": dict(headers)})
+        sent.append({"payload": deepcopy(payload)})
         accounting = request_accounting.get()
         if accounting:
             accounting.start_request()
@@ -185,8 +190,8 @@ async def test_native_payload_and_final_answer_only(
         "truncation",
         "user",
         "previous_response_id",
-        "service_tier",
     }
+    assert "service_tier" not in payload
     assert isinstance(payload["input"], list)
 
 
@@ -228,6 +233,159 @@ async def test_saved_persistent_reasoning_is_rejected_without_a_cached_catalog(
             replace(request(), model="gpt-6.3-astra", reasoning_effort="persistent")
         )
     assert not sent
+
+
+@pytest.mark.parametrize("tier", ["priority", "ultrafast"])
+async def test_completed_items_supply_missing_terminal_output_and_tool_history(
+    native_provider: ChatProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config: MockConfig,
+    tier: str,
+) -> None:
+    mock_config.chatgpt_service_tier = tier
+    discovery = AsyncMock(
+        return_value=[
+            ChatGPTModel(
+                "opaque-model",
+                "Model",
+                ("max",),
+                "max",
+                service_tiers=("priority", "ultrafast"),
+            )
+        ]
+    )
+    monkeypatch.setattr(chatgpt_transport, "fetch_models", discovery)
+    opaque = {
+        "type": "reasoning",
+        "id": "rs1",
+        "encrypted_content": "synthetic-opaque",
+        "summary": [],
+    }
+    sent = install_peer(
+        monkeypatch,
+        [
+            [
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": opaque,
+                },
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 1,
+                    "item": tool(),
+                },
+                {
+                    "type": "response.output_item.done",
+                    "output_index": 1,
+                    "item": tool(),
+                },
+                {
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": opaque,
+                },
+                completion([]),
+            ],
+            [
+                {
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": answer("private commentary", phase="commentary"),
+                },
+                {"type": "response.output_text.delta", "delta": "partial"},
+                {
+                    "type": "response.output_item.done",
+                    "output_index": 1,
+                    "item": answer(),
+                },
+                completion([], response_id="r2"),
+            ],
+        ],
+    )
+    executor = AsyncMock(return_value="found")
+    result = await native_provider.generate_text(request(tools=True), executor)
+    assert result.text == "Definition"
+    executor.assert_awaited_once_with("lookup", {"term": "word"})
+    assert sent[1]["payload"]["input"][1:3] == [opaque, tool()]
+    assert all(item["payload"]["reasoning"] == {"effort": "max"} for item in sent)
+    assert [item["payload"]["service_tier"] for item in sent] == [tier, tier]
+    discovery.assert_awaited_once()
+
+
+async def test_unavailable_plan_speed_stops_before_generation(
+    native_provider: ChatProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config: MockConfig,
+) -> None:
+    mock_config.chatgpt_service_tier = "ultrafast"
+    monkeypatch.setattr(
+        chatgpt_transport,
+        "get_cached_models",
+        lambda: [
+            ChatGPTModel(
+                "opaque-model", "Model", ("max",), "max", service_tiers=("priority",)
+            )
+        ],
+    )
+    sent = install_peer(monkeypatch, [])
+    with pytest.raises(ValueError, match="Ultrafast is unavailable"):
+        await native_provider.generate_text(request())
+    assert not sent
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [{"type": "response.output_item.done", "output_index": 0, "item": answer()}],
+        [
+            {"type": "response.output_item.done", "output_index": 0, "item": answer()},
+            {"type": "response.output_item.added", "output_index": 1, "item": tool()},
+            completion([]),
+        ],
+        [
+            {"type": "response.output_item.done", "output_index": 0, "item": answer()},
+            completion([], status="incomplete"),
+        ],
+        [
+            {"type": "response.output_item.done", "output_index": 1, "item": answer()},
+            completion([]),
+        ],
+        [
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {**answer(), "status": "in_progress"},
+            },
+            completion([]),
+        ],
+        [
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {**answer(), "content": [{"type": "refusal", "refusal": "no"}]},
+            },
+            completion([]),
+        ],
+        [
+            {"type": "response.output_item.done", "output_index": 0, "item": answer()},
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": answer("conflict"),
+            },
+            completion([]),
+        ],
+    ],
+)
+async def test_completed_items_still_require_valid_successful_completion(
+    native_provider: ChatProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[dict[str, Any]],
+) -> None:
+    install_peer(monkeypatch, [events])
+    with pytest.raises(ResponseFormatError):
+        await native_provider.generate_text(request())
 
 
 async def test_chatgpt_images_in_prompt_and_tool_history(
@@ -322,7 +480,6 @@ async def test_tool_history_retains_opaque_reasoning_and_deduplicates_calls(
     assert namespace["type"] == "namespace"
     assert namespace["name"] == "smart_notes"
     assert namespace["tools"][0]["name"] == "lookup"
-    assert "session-id" not in sent[0]["headers"]
 
 
 @pytest.mark.parametrize(
@@ -479,7 +636,6 @@ async def test_concurrent_fields_have_separate_conversations(
     )
     await asyncio.gather(*(native_provider.generate_text(request()) for _ in range(2)))
     assert sent[0]["payload"]["input"] is not sent[1]["payload"]["input"]
-    assert all("session-id" not in item["headers"] for item in sent)
     assert all(len(item["payload"]["input"]) == 1 for item in sent)
 
 
@@ -490,7 +646,7 @@ async def test_cancellation_closes_stream_without_replay(
     calls = 0
 
     async def stream(
-        payload: dict[str, Any], headers: dict[str, str]
+        payload: dict[str, Any], field_timeout: asyncio.Timeout
     ) -> AsyncIterator[dict[str, Any]]:
         nonlocal calls
         calls += 1

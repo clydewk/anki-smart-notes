@@ -30,6 +30,7 @@ from .constants import DEFAULT_TEMPERATURE, GLOBAL_DECK_ID
 from .logger import register_secrets
 from .models import (
     BuiltInToolsConfig,
+    ChatGPTServiceTier,
     ChatModels,
     ChatProviders,
     CustomProvider,
@@ -186,6 +187,7 @@ class Config:
     debug: bool
     openai_fast_mode_enabled: bool
     openai_service_tier: OpenAIServiceTier
+    chatgpt_service_tier: ChatGPTServiceTier
     openai_daily_token_budget_enabled: bool
     openai_daily_token_budget: int
 

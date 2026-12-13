@@ -58,6 +58,7 @@ from ..models import (
     provider_model_map,
     provider_model_warning,
     supports_sampling_temperature,
+    validate_chatgpt_service_tier,
     validate_openai_service_tier,
 )
 from ..sentry import run_async_in_background_with_sentry
@@ -105,7 +106,7 @@ for model in openai_chat_models_for_display([]):
     models_map[model] = openai_model_label(model)
 
 providers_map = {
-    "openai": "OpenAI",
+    "openai": "OpenAI API",
     "chatgpt": "ChatGPT",
     "anthropic": "Anthropic",
     "deepseek": "DeepSeek",
@@ -214,12 +215,14 @@ class ChatOptions(QWidget):
         status_row = QHBoxLayout()
         self.discovery_status = QLabel()
         self.discovery_status.setWordWrap(True)
-        self.discovery_status.setAccessibleDescription("OpenAI model discovery status")
+        self.discovery_status.setAccessibleDescription(
+            "OpenAI API model discovery status"
+        )
         self.discovery_status.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         self.refresh_models = QPushButton("Refresh")
-        self.refresh_models.setAccessibleName("Refresh available OpenAI models")
+        self.refresh_models.setAccessibleName("Refresh available OpenAI API models")
         self.refresh_models.clicked.connect(
             lambda: self._refresh_models_if_needed(self.state.s["chat_provider"])
         )
@@ -691,6 +694,14 @@ class ChatOptions(QWidget):
                 self._available_chatgpt_models is not None
                 and model not in {item.model for item in self._available_chatgpt_models}
             )
+            catalog = chat_provider.get_cached_chatgpt_models()
+            if model and catalog and not absent_from_connection:
+                try:
+                    validate_chatgpt_service_tier(
+                        model, config.chatgpt_service_tier or "auto", catalog
+                    )
+                except ValueError as error:
+                    warning = str(error)
         invalid_effort = (
             provider == "chatgpt"
             and effort is not None

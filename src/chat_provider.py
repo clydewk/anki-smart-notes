@@ -48,6 +48,7 @@ from .models import (
     openai_supports_chat_tools,
     openai_supports_temperature,
     supports_sampling_temperature,
+    validate_chatgpt_service_tier,
     validate_openai_service_tier,
     validate_provider_model,
 )
@@ -815,10 +816,12 @@ class ChatProvider:
             raise ValueError(
                 "Smart Notes does not support persistent reasoning. Choose a fixed reasoning effort in Text settings."
             )
-        model = next(
-            (m for m in self.get_cached_chatgpt_models() if m.model == request.model),
-            None,
-        )
+        tier = config.chatgpt_service_tier or "auto"
+        catalog = self.get_cached_chatgpt_models()
+        if tier != "auto" and not catalog:
+            catalog = await self.fetch_chatgpt_models()
+        validate_chatgpt_service_tier(request.model, tier, catalog)
+        model = next((m for m in catalog if m.model == request.model), None)
         if (
             model is not None
             and effort is not None
@@ -832,9 +835,8 @@ class ChatProvider:
         seen_responses: set[str] = set()
         usage: dict[str, Any] | None = None
         generated_bytes = 0
-        async with asyncio.timeout(300), chatgpt_auth.session():
+        async with asyncio.timeout(300) as field_timeout, chatgpt_auth.session():
             for _ in range(13):
-                headers = await chatgpt_auth.headers()
                 payload: dict[str, Any] = {
                     "model": request.model,
                     "instructions": "Generate the requested Anki field. Return only the final field content.",
@@ -860,8 +862,12 @@ class ChatProvider:
                 }
                 if effort is not None:
                     payload["reasoning"] = {"effort": effort}
+                if tier != "auto":
+                    payload["service_tier"] = tier
                 response: dict[str, Any] | None = None
-                events = chatgpt_transport.stream_response(payload, headers)
+                # None marks an item that has started but has not completed.
+                streamed_output: dict[int, dict[str, Any] | None] = {}
+                events = chatgpt_transport.stream_response(payload, field_timeout)
                 async with aclosing(events):
                     async for event in events:
                         event_type = event.get("type")
@@ -877,6 +883,29 @@ class ChatProvider:
                                     "ChatGPT exceeded the 1 MiB text limit."
                                 )
                         elif event_type in {
+                            "response.output_item.added",
+                            "response.output_item.done",
+                        }:
+                            index, item = event.get("output_index"), event.get("item")
+                            if (
+                                not isinstance(index, int)
+                                or isinstance(index, bool)
+                                or index < 0
+                                or not isinstance(item, dict)
+                                or (
+                                    streamed_output.get(index) is not None
+                                    and streamed_output[index] != item
+                                )
+                            ):
+                                raise ResponseFormatError(
+                                    "ChatGPT returned an invalid output item."
+                                )
+                            streamed_output[index] = (
+                                item
+                                if event_type == "response.output_item.done"
+                                else None
+                            )
+                        elif event_type in {
                             "response.failed",
                             "response.incomplete",
                             "response.refusal.delta",
@@ -888,6 +917,26 @@ class ChatProvider:
                             )
                         elif event_type == "response.completed":
                             candidate = event.get("response")
+                            # Plan streams send complete items separately and can
+                            # leave the terminal response's output list empty.
+                            if (
+                                isinstance(candidate, dict)
+                                and candidate.get("output", []) == []
+                                and streamed_output
+                            ):
+                                if sorted(streamed_output) != list(
+                                    range(len(streamed_output))
+                                ):
+                                    raise ResponseFormatError(
+                                        "ChatGPT did not complete every output item."
+                                    )
+                                candidate = {
+                                    **candidate,
+                                    "output": [
+                                        streamed_output[index]
+                                        for index in range(len(streamed_output))
+                                    ],
+                                }
                             validate_responses_completion(candidate)
                             response = cast("dict[str, Any]", candidate)
                             break
@@ -896,6 +945,13 @@ class ChatProvider:
                         "ChatGPT stream ended before completion. No text was saved."
                     )
                 response_id = self._response_id(response)
+                actual_tier = response.get("service_tier")
+                if tier != "auto" and actual_tier is not None and actual_tier != tier:
+                    logger.info(
+                        "ChatGPT requested tier %s and reported tier %s.",
+                        tier,
+                        actual_tier,
+                    )
                 if not response_id or response_id in seen_responses:
                     accounting = request_accounting.get()
                     if response_id in seen_responses and accounting is not None:

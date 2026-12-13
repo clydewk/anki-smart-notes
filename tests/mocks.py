@@ -52,6 +52,7 @@ class MockConfig:
     fish_api_key: str = ""
     replicate_api_key: str = ""
     openai_fast_mode_enabled: bool = False
+    chatgpt_service_tier: str = "auto"
     openai_daily_token_budget_enabled: bool = False
     openai_daily_token_budget: int = 1_000_000
     custom_providers: Any = None

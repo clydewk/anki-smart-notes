@@ -165,7 +165,8 @@ class ChatGPTAccountWidget(QGroupBox):
             "Usage limit reached. Review your plan or app limit in ChatGPT settings. "
             "New ChatGPT requests are paused."
             if limited
-            else "Using ChatGPT plan. The OpenAI API estimated token guard does not apply."
+            else "Using ChatGPT plan. Choose Manage usage to review usage and set this app's "
+            "plan and credit limits in ChatGPT settings. The OpenAI API estimated token guard does not apply."
             if sharing
             else "ChatGPT plan use is not enabled. Enable it to generate text."
             if connected

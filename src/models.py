@@ -59,6 +59,14 @@ GoogleChatModels = str
 ChatModels = str
 
 
+ChatGPTServiceTier = Literal["auto", "priority", "ultrafast"]
+CHATGPT_SERVICE_TIERS: dict[ChatGPTServiceTier, str] = {
+    "auto": "Plan default",
+    "priority": "Fast",
+    "ultrafast": "Ultrafast",
+}
+
+
 @dataclass(frozen=True)
 class ChatGPTModel:
     model: str
@@ -66,6 +74,21 @@ class ChatGPTModel:
     reasoning_efforts: tuple[str, ...]
     default_reasoning_effort: str | None
     input_modalities: tuple[str, ...] = ()
+    service_tiers: tuple[str, ...] = ()
+
+
+def validate_chatgpt_service_tier(
+    model: str, tier: ChatGPTServiceTier, catalog: list[ChatGPTModel]
+) -> None:
+    if tier == "auto":
+        return
+    if tier not in CHATGPT_SERVICE_TIERS:
+        raise ValueError("Choose a supported ChatGPT speed in Providers settings.")
+    if not any(item.model == model and tier in item.service_tiers for item in catalog):
+        raise ValueError(
+            f"{CHATGPT_SERVICE_TIERS[tier]} is unavailable for {model} on this ChatGPT account. "
+            "Choose another model or change the ChatGPT speed in Providers settings."
+        )
 
 
 def normalize_chatgpt_reasoning_effort(effort: str | None) -> str | None:

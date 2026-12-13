@@ -97,7 +97,7 @@ PriceTiers = Literal["free", "low", "standard", "high", "ultra-high"]
 TTS_PROVIDER_LABELS = {
     "google": "Google",
     "azure": "Azure (unavailable)",
-    "openai": "OpenAI",
+    "openai": "OpenAI API",
     "elevenLabs": "ElevenLabs",
     "fish": "Fish Audio",
 }

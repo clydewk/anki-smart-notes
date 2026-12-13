@@ -108,7 +108,7 @@ browser_urls = []
 account_module.openLink = browser_urls.append
 welcomes = []
 account_module.show_message_box = lambda *args, **kwargs: welcomes.append((args, kwargs))
-models = [ChatGPTModel("subscription-model", "Subscription model", ("low", "ultra"), "low")]
+models = [ChatGPTModel("subscription-model", "Subscription model", ("low", "max"), "low", service_tiers=("priority",))]
 chat_module.chat_provider.get_cached_chatgpt_models = lambda: models
 
 def finish_request(request):
@@ -162,6 +162,10 @@ assert first.chat_options.state.s["chat_reasoning_effort"] == "low"
 assert first.chat_options.temperature.isHidden()
 assert first.chat_options.response_form.labelForField(first.chat_options.temperature).isHidden()
 assert first.chat_options.temperature_help.isHidden()
+first.chatgpt_service_tier.setCurrentText("Ultrafast")
+assert "Ultrafast is unavailable" in first.chat_options.model_warning.text()
+first.chatgpt_service_tier.setCurrentText("Fast")
+assert first.chat_options.model_warning.text() == ""
 first.reject()
 assert settings == before
 assert auth.status().connected, "Cancel settings must not undo immediate sign-in"
@@ -208,7 +212,9 @@ options_module.Config.save = lambda self, values: saved_values.append(values)
 third = options_module.AddonOptionsDialog(MagicMock())
 third.chat_options.chat_provider.setCurrentText("ChatGPT")
 third.chat_options.chat_model.setCurrentText("Subscription model")
+third.chatgpt_service_tier.setCurrentText("Fast")
 third.on_accept()
+assert saved_values[-1]["chatgpt_service_tier"] == "priority"
 assert saved_values[-1]["chat_provider"] == "chatgpt"
 assert saved_values[-1]["chat_model"] == "subscription-model"
 assert not {"access_token", "refresh_token", "chatgpt_account"}.intersection(saved_values[-1])
@@ -353,7 +359,7 @@ assert "private-token" not in chat.discovery_status.text()
 assert chat.state.s["chat_model"] == "manual-model-id"
 assert chat.refresh_models.isEnabled()
 assert chat.refresh_models.text() == "Retry"
-chat.chat_provider.setCurrentText("OpenAI")
+chat.chat_provider.setCurrentText("OpenAI API")
 assert not chat.temperature.isHidden()
 provider_settings = chat.state.s["provider_settings"]
 provider_settings["chatgpt"]["reasoning_effort"] = saved_effort
@@ -414,7 +420,7 @@ dialog.tabs.setCurrentIndex(3)
 settle()
 assert "folder permissions" in dialog.chat_options.discovery_status.text()
 assert not dialog.chat_options.refresh_models.isEnabled()
-dialog.chat_options.chat_provider.setCurrentText("OpenAI")
+dialog.chat_options.chat_provider.setCurrentText("OpenAI API")
 assert dialog.chat_options.chatgpt_usage.isHidden()
 dialog.reject()
 collection.close()

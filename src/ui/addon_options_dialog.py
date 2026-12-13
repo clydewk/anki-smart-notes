@@ -61,8 +61,10 @@ from ..job_context import JobCancelledError
 from ..logger import logger, redact_text
 from ..mcp_runtime import McpServerProbeResult, mcp_runtime
 from ..models import (
+    CHATGPT_SERVICE_TIERS,
     OPENAI_SERVICE_TIERS,
     BuiltInToolsConfig,
+    ChatGPTServiceTier,
     CustomProvider,
     McpServerConfig,
     OpenAIServiceTier,
@@ -122,6 +124,8 @@ class State(TypedDict):
     debug: bool
     openai_service_tier: OpenAIServiceTier
     openai_service_tiers: list[str]
+    chatgpt_service_tier: ChatGPTServiceTier
+    chatgpt_service_tiers: list[str]
     openai_daily_token_budget_enabled: bool
     openai_daily_token_budget: int
 
@@ -355,21 +359,35 @@ class AddonOptionsDialog(QDialog):
             row.addWidget(edit, 1)
             row.addWidget(reveal)
             row.addWidget(status)
-            label = QLabel(provider)
+            label = QLabel("OpenAI API" if key == "openai_api_key" else provider)
             label.setBuddy(edit)
             form.addRow(label, row)
         layout.addWidget(credentials)
 
-        requests = QGroupBox("OpenAI text requests")
+        requests = QGroupBox("Text request speeds")
         request_form = default_form_layout()
         requests.setLayout(request_form)
+        self.chatgpt_service_tier = ReactiveComboBox(
+            self.state,
+            "chatgpt_service_tiers",
+            "chatgpt_service_tier",
+            {str(key): label for key, label in CHATGPT_SERVICE_TIERS.items()},
+        )
+        request_form.addRow("ChatGPT plan", self.chatgpt_service_tier)
+        plan_help = QLabel(
+            "Fast and Ultrafast can use more of your plan allowance. "
+            "The available speeds depend on your account and model. "
+            "ChatGPT may serve the request at its default speed."
+        )
+        plan_help.setWordWrap(True)
+        request_form.addRow(plan_help)
         self.openai_service_tier = ReactiveComboBox(
             self.state,
             "openai_service_tiers",
             "openai_service_tier",
             {str(key): label for key, label in OPENAI_SERVICE_TIERS.items()},
         )
-        request_form.addRow("Processing speed", self.openai_service_tier)
+        request_form.addRow("OpenAI API", self.openai_service_tier)
         speed_help = QLabel(
             "Project default follows your OpenAI project setting. Standard overrides it. "
             "Fast and Ultrafast cost more; availability depends on model and processing region. "
@@ -379,7 +397,7 @@ class AddonOptionsDialog(QDialog):
         request_form.addRow(speed_help)
         layout.addWidget(requests)
 
-        budget = QGroupBox("OpenAI text · estimated token guard")
+        budget = QGroupBox("OpenAI API · token guard")
         budget_form = default_form_layout()
         budget.setLayout(budget_form)
         self.openai_budget_enabled_checkbox = ReactiveCheckBox(
@@ -401,7 +419,7 @@ class AddonOptionsDialog(QDialog):
         budget_form.addRow(self.usage_label)
         budget_form.addRow(
             QLabel(
-                "Includes reported OpenAI text usage and conservative estimates for requests with unknown usage. Excludes images, speech and other providers. This is not an exact billing ceiling."
+                "Includes reported OpenAI API text usage and conservative estimates for requests with unknown usage. Excludes images, speech and other providers. This is not an exact billing ceiling."
             )
         )
         layout.addWidget(budget)
@@ -866,7 +884,11 @@ class AddonOptionsDialog(QDialog):
             self.render_table()
         if previous is not None and any(
             current[key] != previous[key]
-            for key in ("openai_service_tier", "openai_endpoint")
+            for key in (
+                "chatgpt_service_tier",
+                "openai_service_tier",
+                "openai_endpoint",
+            )
         ):
             self.chat_options.update_capabilities()
         self.openai_budget_spinbox.setEnabled(
@@ -1352,6 +1374,8 @@ class AddonOptionsDialog(QDialog):
             "openai_service_tier": config.openai_service_tier
             or ("fast" if config.openai_fast_mode_enabled else "auto"),
             "openai_service_tiers": list(OPENAI_SERVICE_TIERS),
+            "chatgpt_service_tier": config.chatgpt_service_tier or "auto",
+            "chatgpt_service_tiers": list(CHATGPT_SERVICE_TIERS),
             "openai_daily_token_budget_enabled": bool(
                 config.openai_daily_token_budget_enabled
             ),
@@ -1371,6 +1395,7 @@ class AddonOptionsDialog(QDialog):
             "image_output_format": "webp",
             "image_quality": 85,
             "openai_service_tier": "auto",
+            "chatgpt_service_tier": "auto",
             **(config.defaults() or {}),
         }
         preserve = {

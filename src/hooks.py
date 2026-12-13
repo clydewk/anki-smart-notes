@@ -43,6 +43,7 @@ from .sentry import with_sentry
 from .tasks import close_profile_worker, open_profile_worker, run_async_in_background
 from .ui.addon_options_dialog import AddonOptionsDialog
 from .ui.changelog import perform_update_check
+from .ui.chatgpt_account import CHATGPT_USAGE_URL
 from .ui.custom_prompt import CustomPrompt
 from .ui.custom_provider_dialog import CustomProviderDialog
 from .ui.field_menu import FieldMenu
@@ -198,6 +199,14 @@ def make_on_batch_success(
         conflicted = stats.conflicted
         updated_fields = stats.updated_fields
         chat_usage_summary = stats.chat_usage_summary
+        used_providers = {summary.provider for summary in chat_usage_summary.providers}
+        usage_details = (
+            'Using ChatGPT plan. <a href="'
+            f'{CHATGPT_USAGE_URL}">Manage usage and limits</a> in ChatGPT settings '
+            "to review usage and set this app's plan and credit limits."
+            if "chatgpt" in used_providers
+            else None
+        )
 
         browser.on_all_or_selected_rows_changed()
 
@@ -285,6 +294,7 @@ def make_on_batch_success(
         ):
             show_message_box(
                 "No notes were updated. Check Debug Info for details.",
+                details=usage_details,
                 copy_button_text="Copy Debug Info" if debug_info else None,
                 copy_button_content=debug_info if debug_info else None,
             )
@@ -330,10 +340,13 @@ def make_on_batch_success(
                     )
                     token_line += f" ({provider_bits})"
 
-                if config.openai_daily_token_budget_enabled:
+                if (
+                    "openai" in used_providers
+                    and config.openai_daily_token_budget_enabled
+                ):
                     daily_usage = chat_usage_tracker.get_openai_daily_usage()
                     token_line += (
-                        f". OpenAI today: {format_token_count(daily_usage.used_total_tokens)}"
+                        f". OpenAI API today: {format_token_count(daily_usage.used_total_tokens)}"
                         f" / {format_token_count(config.openai_daily_token_budget)}"
                         f" ({format_token_count(daily_usage.estimated_total_tokens)} estimated)"
                     )
@@ -342,6 +355,7 @@ def make_on_batch_success(
 
             show_message_box(
                 (". ".join(parts) + ".") if parts else "No notes were processed.",
+                details=usage_details,
                 copy_button_text="Copy Debug Info" if debug_info else None,
                 copy_button_content=debug_info if debug_info else None,
             )
@@ -362,7 +376,7 @@ def confirm_openai_batch_preflight(
         return True
 
     if preflight.recommended_note_count <= 0:
-        recommendation = "0 notes. You're already close to today's OpenAI budget."
+        recommendation = "0 notes. You're already close to today's OpenAI API budget."
     else:
         recommendation = (
             f"{preflight.recommended_note_count} note"
@@ -372,7 +386,7 @@ def confirm_openai_batch_preflight(
     details = "\n".join(
         [
             f"Selected notes: {preflight.note_count}",
-            f"Estimated OpenAI requests: {preflight.request_count}",
+            f"Estimated OpenAI API requests: {preflight.request_count}",
             f"Estimated batch tokens: {format_token_count(preflight.estimated_total_tokens)}",
             f"Remaining today: {format_token_count(preflight.remaining_tokens)}",
             f"Fast-run budget: {format_token_count(preflight.fast_budget_tokens)}",
@@ -381,7 +395,7 @@ def confirm_openai_batch_preflight(
         ]
     )
     return show_message_box(
-        "OpenAI batch may slow down near today's token limit.",
+        "OpenAI API batch may slow down near today's token limit.",
         details=details,
         custom_ok="Continue",
         show_cancel=True,

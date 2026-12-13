@@ -1245,7 +1245,7 @@ class PromptDialog(QDialog):
                 if chat_provider == "openai" and budget_enabled:
                     daily_usage = chat_usage_tracker.get_openai_daily_usage()
                     message_parts.append(
-                        f"OpenAI today: {format_token_count(daily_usage.used_total_tokens)} / "
+                        f"OpenAI API today: {format_token_count(daily_usage.used_total_tokens)} / "
                         f"{format_token_count(daily_budget)} estimated guard"
                     )
                     if daily_usage.estimated_total_tokens:

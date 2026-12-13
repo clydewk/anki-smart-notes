@@ -61,7 +61,7 @@ class State(TypedDict):
 provider_labels = {
     "replicate": "Replicate",
     "google": "Google",
-    "openai": "OpenAI",
+    "openai": "OpenAI API",
 }
 
 model_labels = {

@@ -1117,7 +1117,7 @@ class ChatUsageTracker:
             else ""
         )
         return (
-            "OpenAI daily token budget reached.\n\n"
+            "OpenAI API daily token budget reached.\n\n"
             f"Today: {format_token_count(used_total)} / {format_token_count(budget_limit)}{reserved_text}\n"
             f"Estimated next request: {format_token_count(estimate.total_tokens)} total "
             f"({format_token_count(estimate.input_tokens)} input, "
