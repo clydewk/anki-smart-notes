@@ -482,21 +482,12 @@ def on_main_window(processor: NoteProcessor):
     if not mw:
         return
 
-    # Setup logger as first thing
-    setup_logger()
-    # Then setup config, which depends on logger
-    config.initialize_profiles()
-    config.setup_config()
-    migrate_models()
-    open_profile_worker()
-
     # Add options to Anki Menu
     options_action = QAction("Smart Notes", mw)
     # Triggered passes a bool, so we need to use a lambda to pass the processor
     options_action.triggered.connect(lambda _: on_options(processor)())
     mw.form.menuTools.addAction(options_action)
     mw.addonManager.setConfigAction(__name__, on_options(processor))
-    on_start_actions()
 
 
 @with_processor  # type: ignore
@@ -659,6 +650,8 @@ def setup_hooks(processor: NoteProcessor):
     gui_hooks.reviewer_did_show_question.append(on_review(processor))
     gui_hooks.webview_did_receive_js_message.append(on_webview_message)
     gui_hooks.main_window_did_init.append(on_main_window(processor))
+    # Anki can replace the collection without reopening the profile.
+    gui_hooks.collection_did_load.append(lambda _col: open_profile_worker())
 
     def profile_opened() -> None:
         setup_logger()
@@ -666,7 +659,7 @@ def setup_hooks(processor: NoteProcessor):
         config.setup_config()
         migrate_models()
         processor.req_in_progress = False
-        open_profile_worker()
+        on_start_actions()
 
     def profile_closing() -> None:
         cleanup()

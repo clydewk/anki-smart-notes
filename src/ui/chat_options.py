@@ -17,6 +17,7 @@ You should have received a copy of the GNU General Public License
 along with Smart Notes.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from contextlib import suppress
 from copy import deepcopy
 from typing import Any, TypedDict
 
@@ -36,6 +37,7 @@ from PyQt6 import sip
 from ..chat_provider import chat_provider
 from ..chatgpt_auth import ChatGPTAuthError, chatgpt_auth
 from ..config import config, key_or_config_val
+from ..job_context import JobCancelledError
 from ..logger import redact_text
 from ..media_inputs import supported_media
 from ..models import (
@@ -312,10 +314,22 @@ class ChatOptions(QWidget):
         self._refresh_models_if_needed(self.state.s["chat_provider"])
 
     def _refresh_models_if_needed(self, provider: str) -> None:
-        if provider == "chatgpt":
-            self._refresh_chatgpt_models_if_needed()
-        else:
-            self._refresh_openai_models_if_needed(provider)
+        with suppress(JobCancelledError):
+            if provider == "chatgpt":
+                self._refresh_chatgpt_models_if_needed()
+            else:
+                self._refresh_openai_models_if_needed(provider)
+
+    def _finish_model_refresh(self, provider: str) -> None:
+        if sip.isdeleted(self) or self.state.s["chat_provider"] != provider:
+            return
+        # Profile or window closure can finalize a job without delivering a result.
+        if not self.refresh_models.isEnabled():
+            self.discovery_status.setText(
+                "Model discovery paused. Retry when your profile is open."
+            )
+            self.refresh_models.setText("Retry")
+            self.refresh_models.setEnabled(True)
 
     def _update_editable_state(self, provider: str) -> None:
         is_custom = provider == "chatgpt" or provider not in all_chat_providers
@@ -750,11 +764,13 @@ class ChatOptions(QWidget):
         self._chatgpt_refresh_inflight = True
         self._available_chatgpt_models = None
         self.refresh_models.setEnabled(False)
+        self.refresh_models.setText("Refresh")
         self.discovery_status.setText("Checking ChatGPT model availability…")
 
         def on_success(models: list[ChatGPTModel]) -> None:
             if self.state.s["chat_provider"] != "chatgpt":
                 return
+            self.refresh_models.setEnabled(True)
             if account_generation != chatgpt_auth.generation:
                 self.discovery_status.setText(
                     "Account changed. Refresh to check availability."
@@ -776,6 +792,7 @@ class ChatOptions(QWidget):
         def on_failure(error: Exception) -> None:
             if self.state.s["chat_provider"] != "chatgpt":
                 return
+            self.refresh_models.setEnabled(True)
             self.refresh_models.setText("Retry")
             self.discovery_status.setText(
                 f"Could not check availability: {redact_text(str(error))}. Your selection is preserved; you can enter a model ID."
@@ -783,8 +800,7 @@ class ChatOptions(QWidget):
 
         def finish() -> None:
             self._chatgpt_refresh_inflight = False
-            if not sip.isdeleted(self):
-                self.refresh_models.setEnabled(True)
+            self._finish_model_refresh("chatgpt")
 
         try:
             run_async_in_background_with_sentry(
@@ -869,6 +885,7 @@ class ChatOptions(QWidget):
 
         def finish() -> None:
             self._openai_refresh_inflight = False
+            self._finish_model_refresh("openai")
 
         try:
             run_async_in_background_with_sentry(
@@ -880,5 +897,4 @@ class ChatOptions(QWidget):
             )
         except Exception:
             finish()
-            self.refresh_models.setEnabled(True)
             raise

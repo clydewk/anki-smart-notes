@@ -271,9 +271,7 @@ def run_async_in_background(
     owner: QWidget | None = None,
     on_finished: Callable[[], None] | None = None,
 ) -> JobHandle:
-    if not mw or not mw.col:
-        raise RuntimeError("Anki main window or collection is not available.")
-    if worker is None or worker.collection is not mw.col:
+    if not mw or mw.col is None or worker is None or worker.collection is not mw.col:
         raise JobCancelledError("Smart Notes profile is not open.")
     owner = owner if owner is not None else ui_job_owner.get()
     if owner_alive is None and owner is not None:

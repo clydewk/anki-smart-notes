@@ -623,12 +623,12 @@ from unittest.mock import MagicMock
 from PyQt6.QtWidgets import QApplication, QTabWidget
 import aqt
 import src.config as config_module
+import src.hooks as hooks
 import src.sentry as sentry_module
 import src.tasks as tasks
 import src.ui.addon_options_dialog as options_module
 import src.ui.chatgpt_account as account_module
 import src.ui.chat_options as chat_module
-from src.job_context import JobCancelledError
 
 app = QApplication([])
 account_module.chatgpt_auth.status = lambda: None
@@ -684,7 +684,8 @@ def pump_until(predicate):
         time.sleep(0.001)
     raise AssertionError("Timed out waiting for the native worker")
 
-tasks.open_profile_worker()
+hooks.setup_hooks(MagicMock())
+aqt.gui_hooks.collection_did_load(window.col)
 worker = tasks.worker
 assert worker is not None
 try:
@@ -746,17 +747,32 @@ try:
     assert not chat._openai_refresh_inflight
     assert sentinel in chat.state.s["chat_models"]
 
-    worker.active.clear()
-    try:
-        try:
-            chat._refresh_openai_models_if_needed("openai")
-        except JobCancelledError:
-            pass
-        else:
-            raise AssertionError("An inactive profile accepted model discovery")
-        assert not chat._openai_refresh_inflight
-    finally:
-        worker.active.set()
+    chat.refresh_models.click()
+    pump_until(lambda: len(requests) == 4)
+    window.col = object()
+    aqt.gui_hooks.collection_did_load(window.col)
+    assert not worker.thread.is_alive()
+    assert requests[3]["cancelled"] and not chat._openai_refresh_inflight
+    assert chat.refresh_models.isEnabled() and chat.refresh_models.text() == "Retry"
+    worker = tasks.worker
+    assert worker is not None and worker.collection is window.col
+    tasks.close_profile_worker()
+    tabs.setCurrentIndex(0)
+    tabs.setCurrentIndex(text_tab)
+    app.processEvents()
+    assert len(requests) == 4
+    assert not chat._openai_refresh_inflight
+    assert chat.refresh_models.isEnabled() and chat.refresh_models.text() == "Retry"
+    assert "profile" in chat.discovery_status.text().lower()
+    assert chat.state.s["chat_model"] == "gpt-5.6-sol"
+    window.col = object()
+    aqt.gui_hooks.collection_did_load(window.col)
+    worker = tasks.worker
+    assert worker is not None and worker.collection is window.col
+    chat.refresh_models.click()
+    pump_until(lambda: len(requests) == 5)
+    worker.loop.call_soon_threadsafe(requests[4]["gate"].set)
+    pump_until(lambda: not worker.jobs)
     dialog.reject()
     assert not messages
     assert manager.writes == 0

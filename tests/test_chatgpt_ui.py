@@ -306,6 +306,7 @@ def test_chatgpt_discovery_preserves_saved_selections_and_manual_model_ids(
 import src.ui.chat_options as chat_module
 from src.models import ChatGPTModel
 from src.chatgpt_auth import ChatGPTAccount
+from src.job_context import JobCancelledError
 saved_effort = sys.argv[2]
 expected_effort = {"ultra": "max", "persistent": None}.get(saved_effort, saved_effort)
 settings.update(chat_provider="chatgpt", chat_model="unavailable-saved-model", chat_reasoning_effort=saved_effort)
@@ -361,6 +362,20 @@ chat.chat_provider.setCurrentText("ChatGPT")
 assert chat.state.s["chat_model"] == "manual-model-id"
 assert chat.state.s["chat_reasoning_effort"] == expected_effort
 assert chat.reasoning_effort.findText("persistent") == -1
+requests[-1][0](models)
+requests[-1][2]["on_finished"]()
+def reject_submission(*args, **kwargs):
+    raise JobCancelledError("Smart Notes profile is not open.")
+chat_module.run_async_in_background_with_sentry = reject_submission
+chat.refresh_models.click()
+assert chat.refresh_models.isEnabled() and chat.refresh_models.text() == "Retry"
+assert "profile" in chat.discovery_status.text().lower()
+assert chat.state.s["chat_model"] == "manual-model-id"
+chat_module.run_async_in_background_with_sentry = launch
+chat.refresh_models.click()
+requests[-1][0](models)
+requests[-1][2]["on_finished"]()
+assert "Fetched 1" in chat.discovery_status.text()
 host.reject()
 collection.close()
 """
