@@ -154,7 +154,7 @@ class CommitResult:
 @dataclass
 class BatchStatistics:
     updated: list[NoteId]
-    partial: list[NoteId]
+    partial: dict[NoteId, list[FieldFailureDetail]]
     failed: dict[NoteId, str]
     blocked: dict[NoteId, list[FieldFailureDetail]]
     unchanged: list[NoteId]
@@ -700,7 +700,7 @@ class NoteProcessor:
             max_active_notes = 1 if preflight is not None else MAX_ACTIVE_NOTE_TASKS
 
             updated: list[NoteId] = []
-            partial: list[NoteId] = []
+            partial: dict[NoteId, list[FieldFailureDetail]] = {}
             failed: dict[NoteId, str] = {}
             blocked: dict[NoteId, list[FieldFailureDetail]] = {}
             unchanged: list[NoteId] = []
@@ -728,7 +728,7 @@ class NoteProcessor:
                         continue
                     updated_fields.update(result.updated_fields)
                     if result.field_failures:
-                        partial.append(result.note_id)
+                        partial[result.note_id] = result.field_failures
                     else:
                         updated.append(result.note_id)
 

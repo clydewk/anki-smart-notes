@@ -264,11 +264,11 @@ def make_on_batch_success(
                 for note_id, message in failed.items():
                     debug_parts.append(f"Note ID {note_id} failed: {message}")
 
-            if blocked:
+            if field_failures := partial | blocked:
                 debug_parts.append("\n--- Field Failures ---")
-                for note_id in sorted(blocked):
+                for note_id, failures in sorted(field_failures.items()):
                     debug_parts.append(f"Note ID {note_id}:")
-                    for detail in blocked[note_id]:
+                    for detail in failures:
                         debug_parts.append(f"  - {detail.summary()}")
 
             if stats.logs:
