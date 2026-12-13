@@ -48,7 +48,6 @@ from .media_inputs import MediaInputs, MediaSource, references
 from .media_utils import build_media_filename, convert_image_data
 from .models import (
     DEFAULT_EXTRAS,
-    GEMINI_METADATA_TTS_MODELS,
     ChatModels,
     ChatProviders,
     FieldExtras,
@@ -69,10 +68,21 @@ from .models import (
 from .nodes import FieldNode
 from .note_processor import PendingMedia, ResolvedField
 from .prompts import get_extras, get_prompt_fields, interpolate_prompt_with_values
+from .provider_runtime import ProviderUnavailableError
 from .settings import resolve_field_settings
 from .tool_registry import ToolRegistry
-from .tts_provider import TTSProvider, prepare_speech_text, tts_provider
-from .tts_routing import select_tts_target, tts_audio_extension
+from .tts_provider import (
+    FishReferenceNotFoundError,
+    TTSProvider,
+    prepare_speech_text,
+    tts_provider,
+)
+from .tts_routing import (
+    TTSFailures,
+    eligible_tts_targets,
+    select_tts_target,
+    tts_audio_extension,
+)
 from .ui.ui_utils import show_message_box
 from .utils import run_on_main
 
@@ -424,22 +434,23 @@ class FieldProcessor:
         job = current_job.get()
         if job is not None:
             job.check()
+        pool: list[TTSVoiceTarget] = settings["tts_voice_pool"]
+        language = extras.get("tts_language")
+        failures = job.tts_failures if job is not None else TTSFailures()
+        mode = tts_delivery_mode(extras)
         target = select_tts_target(
-            settings["tts_voice_pool"],
-            language=extras.get("tts_language"),
-            selection_key=f"{note_id}:{field.lower()}",
+            pool, language=language, delivery=mode, failures=failures
         )
-        provider = cast("TTSProviders", target["provider"])
-        model = cast("TTSModels", target["model"])
         interpolated = interpolate_prompt_with_values(
             input_text, values, defaults["allow_empty_fields"]
         )
         if interpolated is None:
             return None
         transcript = prepare_speech_text(interpolated, settings["tts_strip_html"])
-        if not transcript.strip() or not self._check_api_key(provider, show_error_box):
+        if not transcript.strip() or not self._check_api_key(
+            target["provider"], show_error_box
+        ):
             return None
-        mode = tts_delivery_mode(extras)
         style = ""
         if mode == "custom":
             direction = interpolate_prompt_with_values(
@@ -451,10 +462,6 @@ class FieldProcessor:
                 )
             style = prepare_speech_text(direction, True)
         elif mode == "automatic":
-            if provider != "google" or model not in GEMINI_METADATA_TTS_MODELS:
-                raise ValueError(
-                    "Automatic delivery requires a Gemini 3.8 TTS voice. Update the voice pool or choose Natural or Custom."
-                )
             if not self._check_api_key(defaults["chat_provider"], show_error_box):
                 return None
             style = await self._generate_speech_style(
@@ -466,17 +473,38 @@ class FieldProcessor:
                 reasoning_effort=defaults["chat_reasoning_effort"],
                 usage_scope_id=usage_scope_id,
             )
-        if job is not None:
-            job.check()
-        data = await self.tts_provider.async_get_tts_response(
-            input=transcript,
-            model=model,
-            provider=provider,
-            voice=target["voice"],
-            note_id=note_id,
-            strip_html=False,
-            instructions=style or None,
-        )
+        while True:
+            if job is not None:
+                job.check()
+            try:
+                data = await self.tts_provider.async_get_tts_response(
+                    input=transcript,
+                    model=cast("TTSModels", target["model"]),
+                    provider=cast("TTSProviders", target["provider"]),
+                    voice=target["voice"],
+                    note_id=note_id,
+                    strip_html=False,
+                    instructions=style or None,
+                )
+                break
+            except (FishReferenceNotFoundError, ProviderUnavailableError) as error:
+                if failures.reason(target) is None:
+                    logger.warning("%s", error)
+                if isinstance(error, FishReferenceNotFoundError):
+                    failures.missing_fish_voices[target["voice"]] = str(error)
+                else:
+                    failures.unavailable_models[target["provider"], target["model"]] = (
+                        str(error)
+                    )
+                pool = [
+                    candidate
+                    for candidate in eligible_tts_targets(pool, language, delivery=mode)
+                    if failures.reason(candidate) is None
+                    and self._check_api_key(candidate["provider"], False)
+                ]
+                if not pool:
+                    raise
+                target = pool[0]
         if job is not None:
             job.check()
         return SpeechResult(data, target, style, transcript) if data else None

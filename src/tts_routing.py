@@ -17,9 +17,15 @@ You should have received a copy of the GNU General Public License
 along with Smart Notes.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import hashlib
+import random
+from dataclasses import dataclass, field
 
-from .models import OPENAI_REALTIME_TTS_MODELS, TTSVoiceTarget
+from .models import (
+    GEMINI_METADATA_TTS_MODELS,
+    OPENAI_REALTIME_TTS_MODELS,
+    TTSDeliveryMode,
+    TTSVoiceTarget,
+)
 
 LANGUAGE_ALIASES = {
     "arabic": "ar",
@@ -64,9 +70,12 @@ def tts_language_matches(target_language: str | None, requested: str | None) -> 
 
 
 def eligible_tts_targets(
-    pool: list[TTSVoiceTarget], language: str | None = None
+    pool: list[TTSVoiceTarget],
+    language: str | None = None,
+    *,
+    delivery: TTSDeliveryMode = "natural",
 ) -> list[TTSVoiceTarget]:
-    return [
+    eligible = [
         target
         for target in pool
         if target["enabled"]
@@ -75,29 +84,50 @@ def eligible_tts_targets(
         and target["voice"]
         and tts_language_matches(target.get("language"), language)
     ]
-
-
-def select_tts_target(
-    pool: list[TTSVoiceTarget], *, language: str | None, selection_key: str
-) -> TTSVoiceTarget:
-    eligible = eligible_tts_targets(pool, language)
     if not eligible:
         language_suffix = f" for language '{language}'" if language else ""
         raise ValueError(f"No enabled TTS voices are available{language_suffix}.")
+    if delivery == "automatic":
+        eligible = [
+            voice
+            for voice in eligible
+            if voice["provider"] == "google"
+            and voice["model"] in GEMINI_METADATA_TTS_MODELS
+        ]
+        if not eligible:
+            raise ValueError(
+                "Automatic delivery requires a Gemini 3.8 TTS voice. Update the voice pool or choose Natural or Custom."
+            )
+    return eligible
 
-    def score(target: TTSVoiceTarget) -> bytes:
-        identity = "\0".join(
-            [
-                selection_key,
-                target["provider"],
-                target["model"],
-                target["voice"],
-                target.get("language") or "",
-            ]
-        )
-        return hashlib.blake2b(identity.encode("utf-8"), digest_size=16).digest()
 
-    return max(eligible, key=score)
+@dataclass
+class TTSFailures:
+    missing_fish_voices: dict[str, str] = field(default_factory=dict)
+    unavailable_models: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def reason(self, target: TTSVoiceTarget) -> str | None:
+        if target["provider"] == "fish" and target["voice"] in self.missing_fish_voices:
+            return self.missing_fish_voices[target["voice"]]
+        return self.unavailable_models.get((target["provider"], target["model"]))
+
+
+def select_tts_target(
+    pool: list[TTSVoiceTarget],
+    *,
+    language: str | None,
+    delivery: TTSDeliveryMode = "natural",
+    failures: TTSFailures | None = None,
+) -> TTSVoiceTarget:
+    eligible = eligible_tts_targets(pool, language, delivery=delivery)
+    if failures is not None:
+        available = [target for target in eligible if failures.reason(target) is None]
+        if not available:
+            raise ValueError(
+                f"No usable matching TTS voices remain. {failures.reason(eligible[0])}"
+            )
+        eligible = available
+    return random.choice(eligible)
 
 
 def tts_audio_extension(target: TTSVoiceTarget) -> str:

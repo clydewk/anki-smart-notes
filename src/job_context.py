@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
 
+from .tts_routing import TTSFailures
+
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import Callable
@@ -47,6 +49,7 @@ class JobContext:
     cancelled: Event = field(default_factory=Event)
     owner_alive: Callable[[], bool] | None = None
     connection_valid: Callable[[], bool] | None = None
+    tts_failures: TTSFailures = field(default_factory=TTSFailures, repr=False)
     _bridges: set[asyncio.Future[Any]] = field(default_factory=set, repr=False)
     _bridge_lock: Lock = field(default_factory=Lock, repr=False)
 

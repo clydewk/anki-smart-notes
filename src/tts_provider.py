@@ -48,8 +48,10 @@ from .models import (
     tts_voice_warning,
 )
 from .provider_runtime import (
+    ProviderHTTPError,
     RequestTimeouts,
     ResponseFormatError,
+    extract_provider_error_detail,
     provider_runtime,
     request_accounting,
 )
@@ -138,6 +140,10 @@ class SpeechWebSocket(connect):
     def process_redirect(self, exc: Exception) -> Exception:
         # A redirect must never forward the API key to a different endpoint.
         return exc
+
+
+class FishReferenceNotFoundError(ValueError):
+    """Fish Audio could not find the configured voice reference."""
 
 
 class TTSProvider:
@@ -511,21 +517,32 @@ class TTSProvider:
         if not reference_id:
             raise Exception("Fish Audio voice model ID not found.")
 
-        return await self._execute_request(
-            url="https://api.fish.audio/v1/tts",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "model": model,
-            },
-            json_payload={
-                "text": text,
-                "reference_id": reference_id,
-                "format": "mp3",
-            },
-            provider="fish",
-            model=model,
-        )
+        try:
+            return await self._execute_request(
+                url="https://api.fish.audio/v1/tts",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "model": model,
+                },
+                json_payload={
+                    "text": text,
+                    "reference_id": reference_id,
+                    "format": "mp3",
+                },
+                provider="fish",
+                model=model,
+            )
+        except ProviderHTTPError as error:
+            if (
+                error.status == 400
+                and extract_provider_error_detail(error.body)
+                == "message=Reference not found"
+            ):
+                raise FishReferenceNotFoundError(
+                    f"Fish Audio could not find voice '{reference_id}'. Check this ID in the voice pool."
+                ) from error
+            raise
 
     async def _get_google_tts(self, text: str, model: str, voice: str) -> bytes:
         api_key = config.google_api_key

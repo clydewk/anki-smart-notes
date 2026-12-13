@@ -76,6 +76,8 @@ OpenAI schedules `tts-1`, `tts-1-hd`, the mini-TTS alias, and its dated snapshot
 
 The speech catalog also includes named Google Cloud Chirp 3 HD voices, ElevenLabs v4 and v4 Turbo, and Fish Audio Drama 3 with a reference voice. Existing voice pools and field overrides keep their saved provider, model, and voice IDs.
 
+Each generation randomly selects an enabled voice that matches the language and delivery mode. If Fish Audio cannot find a voice or a model becomes unavailable, Smart Notes tries another eligible voice from the pool. This can send the transcript to another configured provider. The batch skips failed voices and models until the next run.
+
 ## ChatGPT connection
 
 Choose **Continue with ChatGPT** on the Providers page, finish sign-in in your browser, and allow Smart Notes to use your ChatGPT plan. Then select **ChatGPT** on the Text page and refresh its model list. The connection follows OpenAI's [native Sign in with ChatGPT reference](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) and uses the public Responses API. No API key, Codex executable, or other application is required. Speech and image generation still use their existing providers.

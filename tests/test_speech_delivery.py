@@ -42,11 +42,16 @@ from src.job_context import JobCancelledError, JobContext, current_job
 from src.models import (
     DEFAULT_EXTRAS,
     FieldExtras,
+    TTSVoiceTarget,
     normalize_field_extras,
     tts_delivery_mode,
 )
-from src.provider_runtime import ResponseFormatError
-from src.tts_provider import TTSProvider
+from src.provider_runtime import (
+    ProviderHTTPError,
+    ProviderUnavailableError,
+    ResponseFormatError,
+)
+from src.tts_provider import FishReferenceNotFoundError, TTSProvider
 from tests.mocks import MockConfig
 
 if TYPE_CHECKING:
@@ -63,7 +68,11 @@ class SpeechHarness:
 @pytest.fixture
 def speech_processor(monkeypatch: pytest.MonkeyPatch) -> Iterator[SpeechHarness]:
     settings = asdict(
-        MockConfig(prompts_map={"note_types": {}}, google_api_key="synthetic")
+        MockConfig(
+            prompts_map={"note_types": {}},
+            google_api_key="synthetic",
+            fish_api_key="synthetic",
+        )
     )
     settings["tts_voice_pool"] = [
         {
@@ -117,6 +126,155 @@ def test_legacy_delivery_survives_normalization_and_explicit_natural_wins() -> N
     extras["tts_delivery"] = "natural"
     assert tts_delivery_mode(normalize_field_extras(extras)) == "natural"
     assert tts_delivery_mode(DEFAULT_EXTRAS) == "natural"
+
+
+@pytest.mark.parametrize("outcome", ["fallback", "exhausted", "other_error"])
+async def test_fish_reference_failure_in_voice_pool(
+    speech_processor: SpeechHarness, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    missing: TTSVoiceTarget = {
+        "provider": "fish",
+        "model": "s2.1-pro-free",
+        "voice": "missing-id",
+        "enabled": True,
+        "language": "ja",
+    }
+    fallback: TTSVoiceTarget = {
+        "provider": "openai",
+        "model": "tts-1",
+        "voice": "alloy",
+        "enabled": outcome != "exhausted",
+        "language": "ja",
+    }
+    extras = deepcopy(DEFAULT_EXTRAS)
+    extras.update(
+        use_custom_model=True,
+        tts_language="Japanese",
+        tts_voice_pool=[
+            missing,
+            missing,
+            {**missing, "voice": "english", "language": "en"},
+            fallback,
+        ],
+    )
+    message = "Invalid text" if outcome == "other_error" else "Reference not found"
+    error = ProviderHTTPError(
+        400,
+        "Bad Request",
+        json.dumps({"message": message}),
+        "https://api.fish.audio/v1/tts",
+    )
+    network = AsyncMock(side_effect=[error, b"audio"])
+    monkeypatch.setattr("src.tts_provider.provider_runtime.request_bytes", network)
+    monkeypatch.setattr("src.tts_routing.random.choice", lambda targets: targets[0])
+    speech_processor.processor.tts_provider = TTSProvider()
+
+    if outcome == "fallback":
+        result = await generate(speech_processor, extras)
+        assert result.target == fallback and result.data == b"audio"
+        assert [call.kwargs["provider"] for call in network.await_args_list] == [
+            "fish",
+            "openai",
+        ]
+    elif outcome == "exhausted":
+        with pytest.raises(FishReferenceNotFoundError, match="missing-id"):
+            await generate(speech_processor, extras)
+        network.assert_awaited_once()
+    else:
+        with pytest.raises(ProviderHTTPError) as caught:
+            await generate(speech_processor, extras)
+        assert caught.value is error
+        network.assert_awaited_once()
+
+
+async def test_batch_avoids_exhausted_model_and_missing_fish_reference(
+    speech_processor: SpeechHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gemini: TTSVoiceTarget = {
+        "provider": "google",
+        "model": "gemini-3.8-flash-tts",
+        "voice": "Kore",
+        "enabled": True,
+        "language": "ja",
+    }
+    fish: TTSVoiceTarget = {
+        "provider": "fish",
+        "model": "s2.1-pro-free",
+        "voice": "missing-id",
+        "enabled": True,
+        "language": "ja",
+    }
+    extras = deepcopy(DEFAULT_EXTRAS)
+    extras.update(
+        use_custom_model=True,
+        tts_voice_pool=[
+            gemini,
+            {**gemini, "voice": "Puck"},
+            fish,
+            {**fish, "voice": "working-id"},
+        ],
+    )
+    monkeypatch.setattr("src.tts_routing.random.choice", lambda targets: targets[0])
+    speech_processor.synthesize.side_effect = [
+        ProviderUnavailableError("quota exhausted"),
+        FishReferenceNotFoundError("missing-id"),
+        b"first field",
+        b"second field",
+        b"next job",
+    ]
+    active = Event()
+    active.set()
+    token = current_job.set(JobContext(object(), 1, active))
+    try:
+        assert (await generate(speech_processor, extras)).data == b"first field"
+        assert (await generate(speech_processor, extras)).data == b"second field"
+    finally:
+        current_job.reset(token)
+    assert (await generate(speech_processor, extras)).target == gemini
+    assert [
+        call.kwargs["voice"] for call in speech_processor.synthesize.await_args_list
+    ] == [
+        "Kore",
+        "missing-id",
+        "working-id",
+        "working-id",
+        "Kore",
+    ]
+
+
+async def test_automatic_delivery_preserves_quota_error_without_compatible_fallback(
+    speech_processor: SpeechHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extras = deepcopy(DEFAULT_EXTRAS)
+    extras.update(
+        tts_delivery="automatic",
+        use_custom_model=True,
+        tts_voice_pool=[
+            {
+                "provider": "google",
+                "model": "gemini-3.8-flash-tts",
+                "voice": "Kore",
+                "enabled": True,
+                "language": None,
+            },
+            {
+                "provider": "fish",
+                "model": "s2.1-pro-free",
+                "voice": "working-id",
+                "enabled": True,
+                "language": None,
+            },
+        ],
+    )
+    # A mixed pool must exclude incompatible voices before the random draw.
+    monkeypatch.setattr("src.tts_routing.random.choice", lambda targets: targets[-1])
+    speech_processor.synthesize.side_effect = ProviderUnavailableError(
+        "quota exhausted"
+    )
+    with pytest.raises(ProviderUnavailableError, match="quota exhausted"):
+        await generate(speech_processor, extras)
+    speech_processor.synthesize.assert_awaited_once()
+    assert speech_processor.synthesize.await_args.kwargs["voice"] == "Kore"
 
 
 @pytest.mark.parametrize("part", ["text", "direction"])

@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with Smart Notes.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from unittest.mock import Mock
+
 import pytest
 
 from src.models import TTSVoiceTarget
@@ -53,17 +55,19 @@ def test_language_routing_accepts_aliases_and_unrestricted_voices() -> None:
     ) == [target("eleven", language="English (United States)")]
 
 
-def test_selection_is_stable_and_varies_across_notes() -> None:
-    pool = [target("a"), target("b"), target("c")]
+def test_selection_draws_again_from_eligible_voices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    eligible = [target("a", language="ja"), target("b")]
+    pool = [*eligible, target("english", language="en"), target("off", enabled=False)]
+    choose = Mock(side_effect=eligible)
+    monkeypatch.setattr("src.tts_routing.random.choice", choose)
 
-    selected = select_tts_target(pool, language=None, selection_key="42:audio")
-    assert select_tts_target(pool, language=None, selection_key="42:audio") == selected
-
-    voices = {
-        select_tts_target(pool, language=None, selection_key=f"{note}:audio")["voice"]
-        for note in range(20)
-    }
-    assert len(voices) > 1
+    assert select_tts_target(pool, language="Japanese") == eligible[0]
+    assert select_tts_target(pool, language="Japanese") == eligible[1]
+    assert choose.call_count == 2
+    for call in choose.call_args_list:
+        assert call.args == (eligible,)
 
 
 def test_selection_requires_an_eligible_voice() -> None:
@@ -71,7 +75,6 @@ def test_selection_requires_an_eligible_voice() -> None:
         select_tts_target(
             [target("english", language="en")],
             language="Japanese",
-            selection_key="1:audio",
         )
 
 

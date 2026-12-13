@@ -62,14 +62,12 @@ from ..media_inputs import preview_media
 from ..media_utils import image_preview_data
 from ..models import (
     DEFAULT_EXTRAS,
-    GEMINI_METADATA_TTS_MODELS,
     OverridableChatOptionsDict,
     OverridableImageOptionsDict,
     OverrideableTTSOptionsDict,
     PromptMap,
     SmartFieldType,
     TTSDeliveryMode,
-    TTSVoiceTarget,
     openai_supports_temperature,
     overridable_chat_options,
     overridable_image_options,
@@ -89,7 +87,7 @@ from ..prompts import (
 )
 from ..sentry import run_async_in_background_with_sentry
 from ..settings import resolve_field_settings, with_widget_settings
-from ..tts_routing import eligible_tts_targets, select_tts_target
+from ..tts_routing import eligible_tts_targets
 from ..tts_utils import play_audio
 from ..utils import get_fields
 from .chat_options import ChatOptions, all_chat_providers
@@ -726,12 +724,8 @@ class PromptDialog(QDialog):
         )
         try:
             if kind == "tts":
-                voice = self.get_effective_tts_target(
-                    f"{self.sample_note.id}:{self.state.s['selected_note_field'].lower()}"
-                )
-                destination = (
-                    f"{voice['provider']} / {voice['model']} / {voice['voice']}"
-                )
+                self.validate_tts_pool()
+                destination = "Random eligible voice (chosen when generating)"
             else:
                 destination = (
                     f"{settings[f'{kind}_provider']} / {settings[f'{kind}_model']}"
@@ -1341,16 +1335,16 @@ class PromptDialog(QDialog):
             launch(img_fn, on_success)
 
     @with_widget_settings
-    def get_effective_tts_target(self, selection_key: str) -> TTSVoiceTarget:
+    def validate_tts_pool(self) -> None:
         pool = (
             self.tts_options.state.s["tts_voice_pool"]
             if self.state.s["use_custom_model"]
             else config.tts_voice_pool
         )
-        return select_tts_target(
+        eligible_tts_targets(
             pool,
             language=self.state.s["tts_language"],
-            selection_key=selection_key,
+            delivery=self.state.s["tts_delivery"],
         )
 
     def _ensure_api_key(self, provider: str) -> bool:
@@ -1452,24 +1446,7 @@ class PromptDialog(QDialog):
 
         if self.state.s["type"] == "tts":
             try:
-                self.get_effective_tts_target("validation")
-                if self.state.s["tts_delivery"] == "automatic":
-                    pool = (
-                        self.tts_options.state.s["tts_voice_pool"]
-                        if self.state.s["use_custom_model"]
-                        else config.tts_voice_pool
-                    )
-                    if any(
-                        voice["provider"] != "google"
-                        or voice["model"] not in GEMINI_METADATA_TTS_MODELS
-                        for voice in eligible_tts_targets(
-                            pool, self.state.s["tts_language"]
-                        )
-                    ):
-                        raise ValueError(
-                            "Automatic delivery requires Gemini 3.8 TTS voices. "
-                            "In Options, use a custom voice pool containing only Gemini 3.8 voices for this language."
-                        )
+                self.validate_tts_pool()
             except ValueError as error:
                 show_message_box(str(error))
                 return

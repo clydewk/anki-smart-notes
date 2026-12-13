@@ -556,7 +556,7 @@ class TTSOptions(QWidget):
         box = QGroupBox("Voice pool")
         layout = QVBoxLayout(box)
         description = QLabel(
-            "Each note keeps a stable choice among enabled voices. "
+            "Each generation randomly chooses among enabled voices. "
             "Set a language to restrict a voice; leave it blank for any language. "
             "Double-click a Language cell to edit it."
         )
